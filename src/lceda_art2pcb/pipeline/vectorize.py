@@ -11,10 +11,59 @@ from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
+from lceda_art2pcb.domain.models import CraftPresetId
 from lceda_art2pcb.pipeline.layer_split import CraftMasks, DfmCleanupStats
 from lceda_art2pcb.pipeline.preprocess import PreparedArtwork
 
 MM_TO_MIL = 1000.0 / 25.4
+
+
+def _chaikin_smooth_closed_ring(
+    pts: list[tuple[float, float]],
+    *,
+    iterations: int = 1,
+    sharp_cos_threshold: float = 0.35,
+) -> list[tuple[float, float]]:
+    """Angle-preserving Chaikin sub-pixel curve smoothing for closed contour rings.
+
+    Smooths pixel staircase edges into flowing Illustrator-like curves while preserving
+    crisp serif/architectural corners (turning angle > ~70 deg).
+    """
+    if len(pts) < 4 or iterations <= 0:
+        return pts
+    ring = list(pts[:-1] if pts[0] == pts[-1] else pts)
+    if len(ring) < 4:
+        return pts
+
+    for _ in range(iterations):
+        n = len(ring)
+        nxt: list[tuple[float, float]] = []
+        for i in range(n):
+            p_prev = ring[(i - 1) % n]
+            p_curr = ring[i]
+            p_next = ring[(i + 1) % n]
+
+            v1x, v1y = p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]
+            v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
+            l1 = (v1x * v1x + v1y * v1y) ** 0.5
+            l2 = (v2x * v2x + v2y * v2y) ** 0.5
+
+            # Preserve genuine sharp corners (e.g. font serifs, star tips, square badges).
+            if l1 > 1e-6 and l2 > 1e-6:
+                cos_ang = (v1x * v2x + v1y * v2y) / (l1 * l2)
+                if cos_ang < sharp_cos_threshold and (l1 > 0.14 or l2 > 0.14):
+                    nxt.append(p_curr)
+                    continue
+
+            q = (0.75 * p_curr[0] + 0.25 * p_next[0], 0.75 * p_curr[1] + 0.25 * p_next[1])
+            r = (0.25 * p_curr[0] + 0.75 * p_next[0], 0.25 * p_curr[1] + 0.75 * p_next[1])
+            nxt.append(q)
+            nxt.append(r)
+        ring = nxt
+
+    if ring and ring[0] != ring[-1]:
+        ring.append(ring[0])
+    return ring
 
 
 @dataclass
@@ -134,8 +183,8 @@ def _shapely_to_eda_polygons(
     *,
     width_mm: float,
     mirror_x: bool,
-    simplify_mm: float = 0.02,
-    min_area_mm2: float = 0.012,
+    simplify_mm: float = 0.012,
+    min_area_mm2: float = 0.005,
 ) -> list[EdaPolygonPath]:
     """Normalize a Shapely geometry into CW-outer / CCW-hole JLCEDA mil polygons."""
     if geom.is_empty:
@@ -189,8 +238,8 @@ def mask_to_eda_polygons(
     ppmm: float,
     width_mm: float,
     mirror_x: bool = False,
-    simplify_mm: float = 0.02,
-    min_area_mm2: float = 0.012,
+    simplify_mm: float = 0.012,
+    min_area_mm2: float = 0.005,
 ) -> list[EdaPolygonPath]:
     """Extract ALL nesting levels (outer + holes + nested islands) safely via RETR_TREE."""
     binary = (mask > 0).astype(np.uint8) * 255
@@ -223,6 +272,8 @@ def mask_to_eda_polygons(
             continue
 
         outer_mm = [(float(pt[0][0]) / ppmm, float(pt[0][1]) / ppmm) for pt in cnt]
+        if len(outer_mm) >= 6:
+            outer_mm = _chaikin_smooth_closed_ring(outer_mm, iterations=1)
         outer_poly = make_valid(Polygon(outer_mm))
         if outer_poly.is_empty:
             continue
@@ -234,6 +285,8 @@ def mask_to_eda_polygons(
             child_cnt = contours[child_idx]
             if cv2.contourArea(child_cnt) >= min_area_px and len(child_cnt) >= 3:
                 h_mm = [(float(pt[0][0]) / ppmm, float(pt[0][1]) / ppmm) for pt in child_cnt]
+                if len(h_mm) >= 6:
+                    h_mm = _chaikin_smooth_closed_ring(h_mm, iterations=1)
                 hp = make_valid(Polygon(h_mm))
                 if not hp.is_empty:
                     hole_polys.append(hp)
@@ -261,7 +314,7 @@ def vectorize_artwork(
     back_art: PreparedArtwork | None = None,
     back_masks: CraftMasks | None = None,
     mirror_back_once: bool = True,
-    simplify_mm: float = 0.02,
+    simplify_mm: float = 0.012,
 ) -> BoardVectorGeometry:
     """Convert prepared artwork and split masks into complete JLCEDA Pro vector geometry."""
     width_mm = front_art.width_mm
@@ -294,12 +347,17 @@ def vectorize_artwork(
         simplify_mm=0.02,
         min_area_mm2=0.5,
     )
+    solder_simplify = (
+        max(simplify_mm, 0.042)
+        if front_masks.preset_id == CraftPresetId.HALFTONE_RETRO
+        else simplify_mm
+    )
     front_solder = mask_to_eda_polygons(
         front_masks.solder_mask_open,
         ppmm=front_art.ppmm,
         width_mm=width_mm,
         mirror_x=False,
-        simplify_mm=simplify_mm,
+        simplify_mm=solder_simplify,
     )
     front_silk = mask_to_eda_polygons(
         front_masks.silkscreen_mask,
@@ -322,12 +380,17 @@ def vectorize_artwork(
             simplify_mm=0.02,
             min_area_mm2=0.5,
         )
+        back_solder_simplify = (
+            max(simplify_mm, 0.042)
+            if back_masks.preset_id == CraftPresetId.HALFTONE_RETRO
+            else simplify_mm
+        )
         back_solder = mask_to_eda_polygons(
             back_masks.solder_mask_open,
             ppmm=back_art.ppmm,
             width_mm=width_mm,
             mirror_x=mirror_back_once,
-            simplify_mm=simplify_mm,
+            simplify_mm=back_solder_simplify,
         )
         back_silk = mask_to_eda_polygons(
             back_masks.silkscreen_mask,

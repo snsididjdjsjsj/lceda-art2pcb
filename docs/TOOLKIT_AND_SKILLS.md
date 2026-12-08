@@ -15,10 +15,10 @@
 
 | 能力域 | 选用开源项目 / 库 | 协议 | 用途 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **图像预处理与形态学** | `opencv-python-headless` / `Pillow` / `numpy` | Apache / MIT / BSD | 自适应阈值、半调网点矩阵、最小线宽膨胀保护、孤立碎铜清理 | 已安装 |
-| **2D 计算几何与板框** | `Shapely` | BSD-3 | 多边形拓扑校验、外环/内孔绕向、平滑闭合异形板框、质心挂孔、安全间距 | 已安装 |
-| **高精度图像矢量化** | `vtracer`（Rust 内核 Python 绑定） | MIT | 彩色/黑白光栅转干净矢量路径，内置 `filter_speckle` 去噪 | Phase 1 引入 |
-| **一键智能主体抠图** | `rembg`（可选依赖组 `ai-cutout`） | MIT | 零手工抠出角色/物体透明轮廓，用于异形钥匙扣/挂件板框生成 | Phase 1 可选引入 |
+| **神经线稿与版画提取** | `dghs-imgutils`（ControlNet `lineart_anime` ONNX）+ `scikit-image`（滞后阈值） | MIT / BSD | 从任意彩色插画自动提取连续、粗细有致的钢笔级线稿，杜绝断线与模糊 | 已集成 |
+| **语义前景/背景分离与抠图** | `rembg`（`isnet-anime` ONNX） | MIT | ① 异形钥匙扣一键精准抠图；② 黑金沉金工艺中保护角色发丝与面部不被误镀金 | 已集成 |
+| **图像预处理、阴影分块与半调** | `opencv-python-headless`（Mean-Shift 赛璐珞阴影 / CLAHE）/ `Pillow` / `numpy` | Apache / MIT / BSD | 赛璐珞级平滑黑块阴影、暗底高反差小字保护、六边形沉金半调网点与 DFM 净尘 | 已集成 |
+| **2D 计算几何与矢量平滑** | `Shapely` + `pyclipper` + `vtracer`（Rust 内核） | BSD-3 / MIT | 多边形 `RETR_TREE` 全层级嵌套保护、保角 Chaikin 曲线平滑、外环/内孔绕向、异形板框与质心挂孔 | 已集成 |
 | **AI Agent 协议** | `mcp` (`FastMCP`) | MIT | 将 `doctor / preflight / build / modify / verify` 暴露为标准 MCP Tools | Phase 1 引入 |
 | **Web 工作台后端** | `FastAPI` + `uvicorn` | MIT / BSD | 轻量本地 HTTP 服务，为 WebUI 与可选 DSH 插件提供统一后端 | Phase 2 引入 |
 | **官方生态参考** | `easyeda/easyeda-cli-skill`、`easyeda/eext-image-contour-to-pcb` | MIT | 官方 V4 CLI 规范、等待屏障与图像轮廓转 PCB 参考 | 已吸收 |

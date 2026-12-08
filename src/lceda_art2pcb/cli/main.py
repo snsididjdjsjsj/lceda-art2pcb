@@ -280,6 +280,11 @@ def preview(
         mirror_back_once=spec.mirror_back_once,
     )
     audit = audit_artwork_quality(front_art, front_masks, geom)
+    back_audit = (
+        audit_artwork_quality(back_art, back_masks, geom)
+        if back_art is not None and back_masks is not None
+        else None
+    )
     previews = render_physical_preview(geom, spec.preset_id, out_dir)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -289,7 +294,9 @@ def preview(
         "cutout_backend": front_art.cutout_backend,
         "geometry": geom.summary(),
         "dfm_front": front_masks.dfm_stats.__dict__,
+        "dfm_back": back_masks.dfm_stats.__dict__ if back_masks is not None else None,
         "quality_audit": audit.__dict__,
+        "quality_audit_back": back_audit.__dict__ if back_audit is not None else None,
         "previews": {k: str(v.resolve()) for k, v in previews.items()},
     }
     summary_path = out_dir / "geometry_summary.json"

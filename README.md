@@ -30,12 +30,13 @@
 - 嘉立创EDA专业版客户端 **V4.1.70+**（已验证 `V4.1.126`）
 - Python 3.11+ 与 [uv](https://docs.astral.sh/uv/)
 
-### 安装与环境自检
+### 安装、环境自检与物理效果预览
 
 ```powershell
 uv sync --extra dev
 uv run art2pcb doctor
 uv run art2pcb presets
+uv run art2pcb preview --front your_art.jpg --preset black_gold_enig --width 90 --height 55 --out work/preview
 ```
 
 ### 运行单元测试
