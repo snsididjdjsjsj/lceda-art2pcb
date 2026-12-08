@@ -15,6 +15,12 @@ from lceda_art2pcb.bridge.cli_runner import LcedaCliError, LcedaCliRunner
 from lceda_art2pcb.bridge.smoke import run_headless_smoke_test
 from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId, DesignSpec
 from lceda_art2pcb.domain.presets import list_presets
+from lceda_art2pcb.pipeline import (
+    prepare_artwork,
+    render_physical_preview,
+    split_craft_layers,
+    vectorize_artwork,
+)
 from lceda_art2pcb.rules.coupon_rules import auto_fix_spec, evaluate_preflight
 
 app = typer.Typer(
@@ -189,6 +195,125 @@ def smoke_test(
     console.print(json.dumps(res, ensure_ascii=False, indent=2))
     if res.get("overall") != "PASS":
         raise typer.Exit(code=1)
+
+
+@app.command("preview")
+def preview(
+    front: Annotated[Path, typer.Option("--front", help="正面输入图片路径 (PNG/JPG)")],
+    out_dir: Annotated[Path, typer.Option("--out", help="预览与几何报告输出目录")] = Path(
+        "work/preview"
+    ),
+    back: Annotated[Path | None, typer.Option("--back", help="背面输入图片路径（可选）")] = None,
+    project_name: Annotated[str, typer.Option("--name", help="工程名称")] = "ArtPCB_Preview",
+    preset: Annotated[
+        CraftPresetId, typer.Option("--preset", help="工艺预设 ID")
+    ] = CraftPresetId.BLACK_GOLD_ENIG,
+    width_mm: Annotated[float, typer.Option("--width", help="板宽 (mm)")] = 90.0,
+    height_mm: Annotated[float, typer.Option("--height", help="板高 (mm)")] = 55.0,
+    corner_radius_mm: Annotated[float, typer.Option("--radius", help="圆角半径 (mm)")] = 1.5,
+    min_feature_mm: Annotated[
+        float, typer.Option("--min-feature", help="最小特征宽度 (mm)")
+    ] = 0.18,
+    shape: Annotated[
+        BoardShape, typer.Option("--shape", help="板框形态 (rounded_rect / contour)")
+    ] = BoardShape.ROUNDED_RECT,
+    lanyard_hole: Annotated[
+        bool, typer.Option("--hole/--no-hole", help="是否自动在质心顶部打挂件孔")
+    ] = False,
+    hole_diameter_mm: Annotated[float, typer.Option("--hole-dia", help="挂孔直径 (mm)")] = 3.0,
+    free_coupon: Annotated[
+        bool, typer.Option("--free-coupon/--no-free-coupon", help="启用 100x100mm 免费券红线")
+    ] = True,
+    auto_fix: Annotated[
+        bool, typer.Option("--auto-fix", help="预检超限时自动等比缩放与修正参数")
+    ] = True,
+) -> None:
+    """运行离线分层、DFM 净化、原生矢量化并生成物理质感预览图。"""
+    spec = DesignSpec(
+        project_name=project_name,
+        preset_id=preset,
+        board=BoardConfig(
+            width_mm=width_mm,
+            height_mm=height_mm,
+            corner_radius_mm=corner_radius_mm,
+            shape=shape,
+            free_coupon_mode=free_coupon,
+            add_lanyard_hole=lanyard_hole,
+            hole_diameter_mm=hole_diameter_mm,
+        ),
+        front_image=front,
+        back_image=back,
+        min_feature_mm=min_feature_mm,
+    )
+
+    if auto_fix:
+        spec, preflight_report = auto_fix_spec(spec)
+    else:
+        preflight_report = evaluate_preflight(spec)
+
+    if not preflight_report.passed:
+        console.print("[red]预检未通过，已终止预览生成（可启用 --auto-fix）。[/red]")
+        for item in preflight_report.checks:
+            if item.severity.value == "error":
+                console.print(f"  • [{item.code}] {item.message}")
+        raise typer.Exit(code=2)
+
+    front_art = prepare_artwork(front, spec.board)
+    front_masks = split_craft_layers(
+        front_art, spec.preset_id, min_feature_mm=spec.min_feature_mm
+    )
+
+    back_art = None
+    back_masks = None
+    if back is not None:
+        back_art = prepare_artwork(back, spec.board)
+        back_masks = split_craft_layers(
+            back_art, spec.preset_id, min_feature_mm=spec.min_feature_mm
+        )
+
+    geom = vectorize_artwork(
+        front_art,
+        front_masks,
+        back_art=back_art,
+        back_masks=back_masks,
+        mirror_back_once=spec.mirror_back_once,
+    )
+    previews = render_physical_preview(geom, spec.preset_id, out_dir)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_payload = {
+        "spec": spec.model_dump(mode="json"),
+        "preflight": preflight_report.model_dump(mode="json"),
+        "cutout_backend": front_art.cutout_backend,
+        "geometry": geom.summary(),
+        "dfm_front": front_masks.dfm_stats.__dict__,
+        "previews": {k: str(v.resolve()) for k, v in previews.items()},
+    }
+    summary_path = out_dir / "geometry_summary.json"
+    summary_path.write_text(
+        json.dumps(summary_payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    table = Table(title=f"Art2PCB 工艺分层与物理预览完成 — {spec.project_name}")
+    table.add_column("指标", style="cyan")
+    table.add_column("值", style="green")
+    g = geom.summary()
+    table.add_row("工艺预设", spec.preset_id.value)
+    table.add_row("最终尺寸", f"{g['width_mm']} × {g['height_mm']} mm")
+    table.add_row("板框形态 / 抠图", f"{spec.board.shape.value} ({front_art.cutout_backend})")
+    table.add_row("沉金开窗多边形数", str(g["front_solder_open_polys"]))
+    table.add_row("丝印多边形数", str(g["front_silk_polys"]))
+    table.add_row("总顶点数", str(g["total_vertices"]))
+    table.add_row(
+        "DFM 碎铜清理 (金/丝印)",
+        f"{front_masks.dfm_stats.speckles_removed_gold} / "
+        f"{front_masks.dfm_stats.speckles_removed_silk}",
+    )
+    table.add_row("正面预览图", str(previews["front"].resolve()))
+    if "back" in previews:
+        table.add_row("背面预览图", str(previews["back"].resolve()))
+    table.add_row("结构化报告", str(summary_path.resolve()))
+    console.print(table)
 
 
 if __name__ == "__main__":
