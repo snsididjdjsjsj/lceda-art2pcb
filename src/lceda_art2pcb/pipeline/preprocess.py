@@ -15,8 +15,8 @@ from shapely.ops import unary_union
 
 from lceda_art2pcb.domain.models import BoardConfig, BoardShape
 
-# 30 px/mm (~762 DPI): preserves razor-sharp anime lineart, eyes, and fine typography.
-DEFAULT_PPMM = 30.0
+# 36 px/mm (~914 DPI): 4K-class working grid matching gallery-grade woodcut & PCB engraving.
+DEFAULT_PPMM = 36.0
 
 
 @dataclass

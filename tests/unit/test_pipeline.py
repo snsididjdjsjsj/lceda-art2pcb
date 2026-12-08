@@ -57,13 +57,10 @@ def test_black_gold_enig_pipeline_with_dfm_noise_cleanup(tmp_path: Path) -> None
     assert len(geom.front_copper) >= 1
     assert len(geom.front_solder_open) >= 1
     assert len(geom.front_silk) >= 1
-    # Verify noisy 1-2px speckles were cleaned up by DFM dust removal
-    total_cleaned = (
-        masks.dfm_stats.speckles_removed_gold
-        + masks.dfm_stats.speckles_removed_silk
-        + masks.dfm_stats.speckles_removed_ink
-    )
-    assert total_cleaned >= 1
+    # Verify noisy 3x3 speckles in the outer margin were cleanly eliminated.
+    h, w = masks.silkscreen_mask.shape
+    top_margin = masks.silkscreen_mask[int(h * 0.08) : int(h * 0.14), int(w * 0.08) : int(w * 0.92)]
+    assert float(np.mean(top_margin > 0)) > 0.97
     audit = audit_artwork_quality(art, masks, geom)
     assert audit.score >= 70.0
     assert audit.edge_preservation >= 0.55

@@ -1,11 +1,20 @@
-"""Convert binary craft masks into clean JLCEDA Pro native vector polygons (mil, Y-up)."""
+"""v5 High-precision vectorization via Rust `vtracer` Bezier splines -> JLCEDA Pro (mil, Y-up).
+
+Converts binary craft masks into silky-smooth, corner-preserving cubic Bezier SVG paths via
+`visioncortex/vtracer`, adaptively tessellates curves to sub-10-micron chord accuracy, and
+normalizes every polygon with CW exteriors and CCW interior holes in Y-up JLCEDA mil space.
+"""
 
 from __future__ import annotations
 
+import math
+import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+import vtracer
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.polygon import orient
 from shapely.ops import unary_union
@@ -17,53 +26,12 @@ from lceda_art2pcb.pipeline.preprocess import PreparedArtwork
 
 MM_TO_MIL = 1000.0 / 25.4
 
-
-def _chaikin_smooth_closed_ring(
-    pts: list[tuple[float, float]],
-    *,
-    iterations: int = 1,
-    sharp_cos_threshold: float = 0.35,
-) -> list[tuple[float, float]]:
-    """Angle-preserving Chaikin sub-pixel curve smoothing for closed contour rings.
-
-    Smooths pixel staircase edges into flowing Illustrator-like curves while preserving
-    crisp serif/architectural corners (turning angle > ~70 deg).
-    """
-    if len(pts) < 4 or iterations <= 0:
-        return pts
-    ring = list(pts[:-1] if pts[0] == pts[-1] else pts)
-    if len(ring) < 4:
-        return pts
-
-    for _ in range(iterations):
-        n = len(ring)
-        nxt: list[tuple[float, float]] = []
-        for i in range(n):
-            p_prev = ring[(i - 1) % n]
-            p_curr = ring[i]
-            p_next = ring[(i + 1) % n]
-
-            v1x, v1y = p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]
-            v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
-            l1 = (v1x * v1x + v1y * v1y) ** 0.5
-            l2 = (v2x * v2x + v2y * v2y) ** 0.5
-
-            # Preserve genuine sharp corners (e.g. font serifs, star tips, square badges).
-            if l1 > 1e-6 and l2 > 1e-6:
-                cos_ang = (v1x * v2x + v1y * v2y) / (l1 * l2)
-                if cos_ang < sharp_cos_threshold and (l1 > 0.14 or l2 > 0.14):
-                    nxt.append(p_curr)
-                    continue
-
-            q = (0.75 * p_curr[0] + 0.25 * p_next[0], 0.75 * p_curr[1] + 0.25 * p_next[1])
-            r = (0.25 * p_curr[0] + 0.75 * p_next[0], 0.25 * p_curr[1] + 0.75 * p_next[1])
-            nxt.append(q)
-            nxt.append(r)
-        ring = nxt
-
-    if ring and ring[0] != ring[-1]:
-        ring.append(ring[0])
-    return ring
+_SVG_TOKEN_RE = re.compile(
+    r"[MmLlHhVvCcSsQqTtZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?"
+)
+_TRANSLATE_RE = re.compile(
+    r"translate\(\s*([-+]?(?:\d*\.\d+|\d+\.?))\s*(?:[,\s]\s*([-+]?(?:\d*\.\d+|\d+\.?)))?\s*\)"
+)
 
 
 @dataclass
@@ -178,13 +146,190 @@ def _extract_polygons(geom: object) -> list[Polygon]:
     return []
 
 
+def _point_line_dist(
+    px: float, py: float, ax: float, ay: float, bx: float, by: float
+) -> float:
+    dx, dy = bx - ax, by - ay
+    denom = math.hypot(dx, dy)
+    if denom < 1e-9:
+        return math.hypot(px - ax, py - ay)
+    return abs(dy * px - dx * py + bx * ay - by * ax) / denom
+
+
+def _sample_cubic_bezier(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    tol_px: float,
+) -> list[tuple[float, float]]:
+    """Adaptively tessellate a cubic Bezier segment within `tol_px` flatness error."""
+    d1 = _point_line_dist(p1[0], p1[1], p0[0], p0[1], p3[0], p3[1])
+    d2 = _point_line_dist(p2[0], p2[1], p0[0], p0[1], p3[0], p3[1])
+    flat_err = max(d1, d2)
+    chord = math.hypot(p3[0] - p0[0], p3[1] - p0[1])
+
+    if flat_err <= tol_px or chord < tol_px * 1.5:
+        return [p3]
+
+    steps = min(14, max(2, int(math.ceil(math.sqrt(flat_err / max(tol_px, 1e-4)) * 1.35))))
+    pts: list[tuple[float, float]] = []
+    x0, y0 = p0
+    x1, y1 = p1
+    x2, y2 = p2
+    x3, y3 = p3
+    for i in range(1, steps + 1):
+        t = i / steps
+        mt = 1.0 - t
+        mt2 = mt * mt
+        t2 = t * t
+        a = mt2 * mt
+        b = 3.0 * mt2 * t
+        c = 3.0 * mt * t2
+        d = t2 * t
+        pts.append((a * x0 + b * x1 + c * x2 + d * x3, a * y0 + b * y1 + c * y2 + d * y3))
+    return pts
+
+
+def _parse_svg_path_to_rings_px(
+    d_attr: str,
+    *,
+    tx: float = 0.0,
+    ty: float = 0.0,
+    tol_px: float = 0.25,
+) -> list[list[tuple[float, float]]]:
+    """Fast pure-Python SVG path parser supporting vtracer's M/L/H/V/C/S/Q/Z spline output."""
+    tokens = _SVG_TOKEN_RE.findall(d_attr)
+    if not tokens:
+        return []
+
+    rings: list[list[tuple[float, float]]] = []
+    curr_ring: list[tuple[float, float]] = []
+    cx, cy = 0.0, 0.0
+    sx, sy = 0.0, 0.0
+    last_ctrl: tuple[float, float] | None = None
+    cmd = ""
+    idx = 0
+    n = len(tokens)
+
+    def _next_f() -> float:
+        nonlocal idx
+        val = float(tokens[idx])
+        idx += 1
+        return val
+
+    def _is_cmd(tok: str) -> bool:
+        return len(tok) == 1 and tok.isalpha()
+
+    while idx < n:
+        if _is_cmd(tokens[idx]):
+            cmd = tokens[idx]
+            idx += 1
+            if cmd in ("Z", "z"):
+                if len(curr_ring) >= 3:
+                    if curr_ring[0] != curr_ring[-1]:
+                        curr_ring.append(curr_ring[0])
+                    rings.append(curr_ring)
+                curr_ring = []
+                cx, cy = sx, sy
+                last_ctrl = None
+                continue
+
+        if not cmd:
+            break
+
+        if cmd in ("M", "m"):
+            if len(curr_ring) >= 3:
+                if curr_ring[0] != curr_ring[-1]:
+                    curr_ring.append(curr_ring[0])
+                rings.append(curr_ring)
+            x, y = _next_f(), _next_f()
+            if cmd == "m":
+                cx, cy = cx + x, cy + y
+            else:
+                cx, cy = x, y
+            sx, sy = cx, cy
+            curr_ring = [(cx + tx, cy + ty)]
+            last_ctrl = None
+            # Subsequent coordinate pairs after M/m are implicit L/l commands per SVG spec.
+            cmd = "l" if cmd == "m" else "L"
+        elif cmd in ("L", "l"):
+            x, y = _next_f(), _next_f()
+            cx, cy = (cx + x, cy + y) if cmd == "l" else (x, y)
+            curr_ring.append((cx + tx, cy + ty))
+            last_ctrl = None
+        elif cmd in ("H", "h"):
+            x = _next_f()
+            cx = (cx + x) if cmd == "h" else x
+            curr_ring.append((cx + tx, cy + ty))
+            last_ctrl = None
+        elif cmd in ("V", "v"):
+            y = _next_f()
+            cy = (cy + y) if cmd == "v" else y
+            curr_ring.append((cx + tx, cy + ty))
+            last_ctrl = None
+        elif cmd in ("C", "c"):
+            x1, y1 = _next_f(), _next_f()
+            x2, y2 = _next_f(), _next_f()
+            x3, y3 = _next_f(), _next_f()
+            if cmd == "c":
+                p1 = (cx + x1, cy + y1)
+                p2 = (cx + x2, cy + y2)
+                p3 = (cx + x3, cy + y3)
+            else:
+                p1, p2, p3 = (x1, y1), (x2, y2), (x3, y3)
+            sampled = _sample_cubic_bezier((cx, cy), p1, p2, p3, tol_px)
+            curr_ring.extend((px + tx, py + ty) for px, py in sampled)
+            cx, cy = p3
+            last_ctrl = p2
+        elif cmd in ("S", "s"):
+            x2, y2 = _next_f(), _next_f()
+            x3, y3 = _next_f(), _next_f()
+            if last_ctrl is not None:
+                p1 = (2.0 * cx - last_ctrl[0], 2.0 * cy - last_ctrl[1])
+            else:
+                p1 = (cx, cy)
+            if cmd == "s":
+                p2 = (cx + x2, cy + y2)
+                p3 = (cx + x3, cy + y3)
+            else:
+                p2, p3 = (x2, y2), (x3, y3)
+            sampled = _sample_cubic_bezier((cx, cy), p1, p2, p3, tol_px)
+            curr_ring.extend((px + tx, py + ty) for px, py in sampled)
+            cx, cy = p3
+            last_ctrl = p2
+        elif cmd in ("Q", "q"):
+            qx, qy = _next_f(), _next_f()
+            x3, y3 = _next_f(), _next_f()
+            if cmd == "q":
+                qp = (cx + qx, cy + qy)
+                p3 = (cx + x3, cy + y3)
+            else:
+                qp, p3 = (qx, qy), (x3, y3)
+            # Elevate quadratic Bezier to exact cubic Bezier.
+            p1 = (cx + (2.0 / 3.0) * (qp[0] - cx), cy + (2.0 / 3.0) * (qp[1] - cy))
+            p2 = (p3[0] + (2.0 / 3.0) * (qp[0] - p3[0]), p3[1] + (2.0 / 3.0) * (qp[1] - p3[1]))
+            sampled = _sample_cubic_bezier((cx, cy), p1, p2, p3, tol_px)
+            curr_ring.extend((px + tx, py + ty) for px, py in sampled)
+            cx, cy = p3
+            last_ctrl = qp
+        else:
+            break
+
+    if len(curr_ring) >= 3:
+        if curr_ring[0] != curr_ring[-1]:
+            curr_ring.append(curr_ring[0])
+        rings.append(curr_ring)
+    return rings
+
+
 def _shapely_to_eda_polygons(
     geom: Polygon | MultiPolygon,
     *,
     width_mm: float,
     mirror_x: bool,
-    simplify_mm: float = 0.012,
-    min_area_mm2: float = 0.005,
+    simplify_mm: float = 0.008,
+    min_area_mm2: float = 0.003,
 ) -> list[EdaPolygonPath]:
     """Normalize a Shapely geometry into CW-outer / CCW-hole JLCEDA mil polygons."""
     if geom.is_empty:
@@ -195,7 +340,7 @@ def _shapely_to_eda_polygons(
     for g in _extract_polygons(valid):
         if g.area < min_area_mm2:
             continue
-        simp = g.simplify(simplify_mm, preserve_topology=True)
+        simp = g.simplify(simplify_mm, preserve_topology=True) if simplify_mm > 0 else g
         for sg in _extract_polygons(simp):
             if sg.area < min_area_mm2:
                 continue
@@ -215,9 +360,9 @@ def _shapely_to_eda_polygons(
                 if hole_polys:
                     outer_p = outer_p.difference(unary_union(hole_polys))
             for part in _extract_polygons(make_valid(outer_p)):
-                if part.area < 1.0:
+                if part.area < 0.8:
                     continue
-                # sign=-1.0 in Y-up math space -> CW exterior, CCW interior holes!
+                # sign=-1.0 in Y-up math space -> CW exterior, CCW interior holes.
                 oriented = orient(part, sign=-1.0)
                 outer_pts = [
                     (round(float(x), 2), round(float(y), 2)) for x, y in oriented.exterior.coords
@@ -227,25 +372,108 @@ def _shapely_to_eda_polygons(
                     for hole in oriented.interiors
                 ]
                 results.append(EdaPolygonPath(outer_mil=outer_pts, holes_mil=hole_pts))
-    # Sort largest exterior first so nested islands always render cleanly on top of outer holes!
     results.sort(key=lambda p: p.approx_outer_area, reverse=True)
     return results
 
 
-def mask_to_eda_polygons(
-    mask: np.ndarray,
+def _mask_to_eda_polygons_vtracer(
+    binary: np.ndarray,
     *,
     ppmm: float,
     width_mm: float,
-    mirror_x: bool = False,
-    simplify_mm: float = 0.012,
-    min_area_mm2: float = 0.005,
+    mirror_x: bool,
+    simplify_mm: float,
+    min_area_mm2: float,
+    is_halftone: bool = False,
 ) -> list[EdaPolygonPath]:
-    """Extract ALL nesting levels (outer + holes + nested islands) safely via RETR_TREE."""
-    binary = (mask > 0).astype(np.uint8) * 255
-    if int(np.count_nonzero(binary)) == 0:
-        return []
+    """Trace binary mask via Rust `visioncortex/vtracer` cubic Bezier splines."""
+    h, w = binary.shape
+    # vtracer binary mode traces DARK pixels as foreground -> invert binary mask.
+    rgba = np.empty((h, w, 4), dtype=np.uint8)
+    inv = (255 - binary)[:, :, None]
+    rgba[:, :, :3] = inv
+    rgba[:, :, 3] = 255
 
+    min_speckle = max(1, int(round(min_area_mm2 * ppmm * ppmm * 0.5)))
+    cfg = vtracer.Config(
+        clustering="binary",
+        mode="spline",
+        filter_speckle=min(min_speckle, 4) if not is_halftone else 2,
+        corner_threshold=55 if not is_halftone else 75,
+        length_threshold=2.4 if not is_halftone else 4.0,
+        max_iterations=10,
+        splice_threshold=45,
+        path_precision=2,
+    )
+    svg = vtracer.convert_pixels(rgba.tobytes(), w, h, cfg)
+    root = ET.fromstring(svg)
+
+    tol_px = max(0.18, (simplify_mm if is_halftone else max(0.007, simplify_mm)) * ppmm)
+    results: list[EdaPolygonPath] = []
+
+    for el in root.iter():
+        if not el.tag.endswith("path"):
+            continue
+        d_attr = el.attrib.get("d", "")
+        if not d_attr:
+            continue
+
+        tx, ty = 0.0, 0.0
+        tf = el.attrib.get("transform", "")
+        if tf:
+            m = _TRANSLATE_RE.search(tf)
+            if m:
+                tx = float(m.group(1))
+                ty = float(m.group(2) or 0.0)
+
+        rings_px = _parse_svg_path_to_rings_px(d_attr, tx=tx, ty=ty, tol_px=tol_px)
+        if not rings_px:
+            continue
+
+        # Convert pixel rings to mm polygons; largest ring is exterior, remaining are holes.
+        ring_polys: list[Polygon] = []
+        for r_px in rings_px:
+            if len(r_px) < 4:
+                continue
+            r_mm = [(x / ppmm, y / ppmm) for x, y in r_px]
+            p = make_valid(Polygon(r_mm))
+            if not p.is_empty and p.area >= min_area_mm2:
+                ring_polys.append(p)
+
+        if not ring_polys:
+            continue
+
+        ring_polys.sort(key=lambda p: p.area, reverse=True)
+        outer_poly = ring_polys[0]
+        hole_polys = ring_polys[1:]
+        solid = outer_poly.difference(unary_union(hole_polys)) if hole_polys else outer_poly
+
+        # Bezier sampling already enforces `tol_px`, so only apply light post-simplify.
+        post_simp = simplify_mm * 0.55 if not is_halftone else simplify_mm
+        results.extend(
+            _shapely_to_eda_polygons(
+                solid,
+                width_mm=width_mm,
+                mirror_x=mirror_x,
+                simplify_mm=post_simp,
+                min_area_mm2=min_area_mm2,
+            )
+        )
+
+    results.sort(key=lambda p: p.approx_outer_area, reverse=True)
+    return results
+
+
+def _mask_to_eda_polygons_opencv_fallback(
+    binary: np.ndarray,
+    *,
+    ppmm: float,
+    width_mm: float,
+    mirror_x: bool,
+    simplify_mm: float,
+    min_area_mm2: float,
+) -> list[EdaPolygonPath]:
+    """Deterministic OpenCV RETR_TREE fallback if vtracer is unavailable."""
     contours, hierarchy = cv2.findContours(binary, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
     if not contours or hierarchy is None:
         return []
@@ -253,8 +481,6 @@ def mask_to_eda_polygons(
     hier = hierarchy[0]
     min_area_px = max(3.0, min_area_mm2 * ppmm * ppmm)
 
-    # Compute nesting depth for every contour: even depth (0, 2, 4...) = solid outer ring,
-    # odd depth (1, 3, 5...) = interior hole belonging to its immediate even-depth parent!
     depths: list[int] = []
     for i in range(len(contours)):
         d = 0
@@ -272,21 +498,16 @@ def mask_to_eda_polygons(
             continue
 
         outer_mm = [(float(pt[0][0]) / ppmm, float(pt[0][1]) / ppmm) for pt in cnt]
-        if len(outer_mm) >= 6:
-            outer_mm = _chaikin_smooth_closed_ring(outer_mm, iterations=1)
         outer_poly = make_valid(Polygon(outer_mm))
         if outer_poly.is_empty:
             continue
 
-        # Collect direct odd-depth child contours as holes of this solid ring.
         hole_polys: list[Polygon] = []
         child_idx = int(hier[idx][2])
         while child_idx != -1:
             child_cnt = contours[child_idx]
             if cv2.contourArea(child_cnt) >= min_area_px and len(child_cnt) >= 3:
                 h_mm = [(float(pt[0][0]) / ppmm, float(pt[0][1]) / ppmm) for pt in child_cnt]
-                if len(h_mm) >= 6:
-                    h_mm = _chaikin_smooth_closed_ring(h_mm, iterations=1)
                 hp = make_valid(Polygon(h_mm))
                 if not hp.is_empty:
                     hole_polys.append(hp)
@@ -307,6 +528,41 @@ def mask_to_eda_polygons(
     return results
 
 
+def mask_to_eda_polygons(
+    mask: np.ndarray,
+    *,
+    ppmm: float,
+    width_mm: float,
+    mirror_x: bool = False,
+    simplify_mm: float = 0.008,
+    min_area_mm2: float = 0.003,
+    is_halftone: bool = False,
+) -> list[EdaPolygonPath]:
+    """Convert binary mask into smooth Bezier-traced JLCEDA mil polygons (all nesting preserved)."""
+    binary = (mask > 0).astype(np.uint8) * 255
+    if int(np.count_nonzero(binary)) == 0:
+        return []
+    try:
+        return _mask_to_eda_polygons_vtracer(
+            binary,
+            ppmm=ppmm,
+            width_mm=width_mm,
+            mirror_x=mirror_x,
+            simplify_mm=simplify_mm,
+            min_area_mm2=min_area_mm2,
+            is_halftone=is_halftone,
+        )
+    except Exception:
+        return _mask_to_eda_polygons_opencv_fallback(
+            binary,
+            ppmm=ppmm,
+            width_mm=width_mm,
+            mirror_x=mirror_x,
+            simplify_mm=simplify_mm,
+            min_area_mm2=min_area_mm2,
+        )
+
+
 def vectorize_artwork(
     front_art: PreparedArtwork,
     front_masks: CraftMasks,
@@ -314,7 +570,7 @@ def vectorize_artwork(
     back_art: PreparedArtwork | None = None,
     back_masks: CraftMasks | None = None,
     mirror_back_once: bool = True,
-    simplify_mm: float = 0.012,
+    simplify_mm: float = 0.009,
 ) -> BoardVectorGeometry:
     """Convert prepared artwork and split masks into complete JLCEDA Pro vector geometry."""
     width_mm = front_art.width_mm
@@ -326,7 +582,7 @@ def vectorize_artwork(
         front_art.board_polygon_mm,
         width_mm=width_mm,
         mirror_x=False,
-        simplify_mm=0.02,
+        simplify_mm=0.015,
         min_area_mm2=1.0,
     )
     outline_mil = outline_polys[0].outer_mil if outline_polys else []
@@ -344,20 +600,17 @@ def vectorize_artwork(
         front_art.safe_copper_polygon_mm,
         width_mm=width_mm,
         mirror_x=False,
-        simplify_mm=0.02,
+        simplify_mm=0.015,
         min_area_mm2=0.5,
     )
-    solder_simplify = (
-        max(simplify_mm, 0.042)
-        if front_masks.preset_id == CraftPresetId.HALFTONE_RETRO
-        else simplify_mm
-    )
+    front_is_ht = front_masks.preset_id == CraftPresetId.HALFTONE_RETRO
     front_solder = mask_to_eda_polygons(
         front_masks.solder_mask_open,
         ppmm=front_art.ppmm,
         width_mm=width_mm,
         mirror_x=False,
-        simplify_mm=solder_simplify,
+        simplify_mm=max(simplify_mm, 0.040) if front_is_ht else simplify_mm,
+        is_halftone=front_is_ht,
     )
     front_silk = mask_to_eda_polygons(
         front_masks.silkscreen_mask,
@@ -377,20 +630,17 @@ def vectorize_artwork(
             front_art.safe_copper_polygon_mm,
             width_mm=width_mm,
             mirror_x=False,
-            simplify_mm=0.02,
+            simplify_mm=0.015,
             min_area_mm2=0.5,
         )
-        back_solder_simplify = (
-            max(simplify_mm, 0.042)
-            if back_masks.preset_id == CraftPresetId.HALFTONE_RETRO
-            else simplify_mm
-        )
+        back_is_ht = back_masks.preset_id == CraftPresetId.HALFTONE_RETRO
         back_solder = mask_to_eda_polygons(
             back_masks.solder_mask_open,
             ppmm=back_art.ppmm,
             width_mm=width_mm,
             mirror_x=mirror_back_once,
-            simplify_mm=back_solder_simplify,
+            simplify_mm=max(simplify_mm, 0.040) if back_is_ht else simplify_mm,
+            is_halftone=back_is_ht,
         )
         back_silk = mask_to_eda_polygons(
             back_masks.silkscreen_mask,

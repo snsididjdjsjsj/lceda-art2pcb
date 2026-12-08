@@ -1,4 +1,4 @@
-"""Single-source-of-truth physical material preview renderer from native vector geometry."""
+"""v5 4K Supersampled anti-aliased physical PCB preview renderer from native vector geometry."""
 
 from __future__ import annotations
 
@@ -38,8 +38,8 @@ def _rasterize_eda_polys(
 ) -> np.ndarray:
     """Rasterize each polygon independently (outer minus its own holes) then OR onto layer.
 
-    This matches additive PCB copper/silkscreen layers so a parent polygon's hole NEVER erases
-    a nested island polygon sitting inside that hole!
+    Uses crisp high-res rasterization (caller supplies 2x supersampled grid) so nested islands
+    are always preserved and thin black hairlines never shatter into pixel dots.
     """
     mask = np.zeros((height_px, width_px), dtype=np.uint8)
     for poly in polys:
@@ -74,11 +74,11 @@ def _make_enig_gold_texture(height_px: int, width_px: int) -> np.ndarray:
     yy, xx = np.mgrid[0:height_px, 0:width_px].astype(np.float32)
     diag = xx / max(1, width_px) * 0.65 + yy / max(1, height_px) * 0.35
     sheen = 0.5 + 0.5 * np.sin((diag * 2.2 - 0.25) * np.pi)
-    sheen = 0.80 + 0.20 * sheen
+    sheen = 0.84 + 0.16 * sheen
 
-    r = np.clip(222.0 * sheen, 0, 255)
-    g = np.clip(182.0 * sheen, 0, 255)
-    b = np.clip(64.0 * sheen, 0, 255)
+    r = np.clip(220.0 * sheen, 0, 255)
+    g = np.clip(178.0 * sheen, 0, 255)
+    b = np.clip(58.0 * sheen, 0, 255)
     return np.stack([r, g, b], axis=-1).astype(np.uint8)
 
 
@@ -88,11 +88,17 @@ def _render_single_side(
     *,
     side: str,
     ppmm: float,
+    supersample: int = 2,
 ) -> Image.Image:
     unmirror_x = side == "back" and geom.mirrored_back_once
-    width_px = max(64, int(round(geom.width_mm * ppmm)))
-    height_px = max(64, int(round(geom.height_mm * ppmm)))
-    scale_px_per_mil = ppmm / MM_TO_MIL
+    out_w = max(64, int(round(geom.width_mm * ppmm)))
+    out_h = max(64, int(round(geom.height_mm * ppmm)))
+
+    # Cap supersampling grid to keep memory modest while giving crisp 4x MSAA anti-aliasing!
+    ss = supersample if max(out_w, out_h) * supersample <= 7600 else 1
+    width_px = out_w * ss
+    height_px = out_h * ss
+    scale_px_per_mil = (ppmm * ss) / MM_TO_MIL
 
     # 1. Board outline alpha mask
     board_mask = np.zeros((height_px, width_px), dtype=np.uint8)
@@ -144,24 +150,25 @@ def _render_single_side(
         unmirror_x=unmirror_x,
     )
 
-    # 2. Composite physical PCB layers
+    # 2. Composite physical PCB layers at full supersampled resolution
     is_white_mask = preset_id == CraftPresetId.WHITE_COLOR_SILK
     if is_white_mask:
         base_substrate = np.array([238, 240, 243], dtype=np.uint8)
         copper_under_mask = np.array([247, 248, 250], dtype=np.uint8)
         silk_color = np.array([22, 26, 32], dtype=np.uint8)
     else:
-        base_substrate = np.array([15, 17, 20], dtype=np.uint8)
-        copper_under_mask = np.array([18, 20, 24], dtype=np.uint8)
-        # Warm ceramic-white silkscreen matching real JLC white ink over black solder mask
-        silk_color = np.array([247, 246, 241], dtype=np.uint8)
+        base_substrate = np.array([14, 16, 19], dtype=np.uint8)
+        copper_under_mask = np.array([16, 18, 22], dtype=np.uint8)
+        silk_color = np.array([248, 247, 242], dtype=np.uint8)
 
     img = np.zeros((height_px, width_px, 3), dtype=np.uint8)
     img[:, :] = base_substrate
     img[copper_mask > 0] = copper_under_mask
 
     if color_rgb is not None:
-        resized_color = cv2.resize(color_rgb, (width_px, height_px), interpolation=cv2.INTER_AREA)
+        resized_color = cv2.resize(
+            color_rgb, (width_px, height_px), interpolation=cv2.INTER_LANCZOS4
+        )
         if unmirror_x:
             resized_color = np.ascontiguousarray(resized_color[:, ::-1, :])
         img[board_mask > 0] = resized_color[board_mask > 0]
@@ -176,10 +183,7 @@ def _render_single_side(
     printable_silk = cv2.bitwise_and(silk_mask, cv2.bitwise_not(solder_open))
     img[printable_silk > 0] = silk_color
 
-    edge = cv2.Canny(board_mask, 50, 150)
-    img[edge > 0] = np.clip(img[edge > 0].astype(np.int32) + 22, 0, 255).astype(np.uint8)
-
-    # 3. Tightly crop to actual board mask bbox so contour keychains fill the studio frame cleanly.
+    # 3. Tightly crop to actual board mask bbox, then downsample supersample -> 4K anti-aliased!
     ys, xs = np.where(board_mask > 0)
     if len(xs) > 0 and len(ys) > 0:
         x0, x1 = int(xs.min()), int(xs.max()) + 1
@@ -187,20 +191,28 @@ def _render_single_side(
         img = img[y0:y1, x0:x1]
         board_mask = board_mask[y0:y1, x0:x1]
 
+    if ss > 1:
+        dw = max(32, int(round(img.shape[1] / ss)))
+        dh = max(32, int(round(img.shape[0] / ss)))
+        img = cv2.resize(img, (dw, dh), interpolation=cv2.INTER_AREA)
+        board_mask = cv2.resize(board_mask, (dw, dh), interpolation=cv2.INTER_AREA)
+
     crop_h, crop_w = img.shape[:2]
     rgba_board = np.dstack([img, board_mask])
     board_pil = Image.fromarray(rgba_board, mode="RGBA")
 
-    pad = max(44, int(round(max(crop_w, crop_h) * 0.07)))
+    pad = max(60, int(round(max(crop_w, crop_h) * 0.055)))
     studio_w = crop_w + pad * 2
     studio_h = crop_h + pad * 2
     bg_color = (234, 238, 245, 255) if not is_white_mask else (24, 28, 36, 255)
     canvas = Image.new("RGBA", (studio_w, studio_h), bg_color)
 
     shadow = Image.new("RGBA", (studio_w, studio_h), (0, 0, 0, 0))
-    shadow_alpha = Image.fromarray((board_mask * 0.32).astype(np.uint8), mode="L")
-    shadow.paste((0, 0, 0, 255), (pad + 5, pad + 9), mask=shadow_alpha)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=11))
+    shadow_alpha = Image.fromarray(
+        (board_mask.astype(np.float32) * 0.28).astype(np.uint8), mode="L"
+    )
+    shadow.paste((0, 0, 0, 255), (pad + 6, pad + 12), mask=shadow_alpha)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=16))
 
     canvas = Image.alpha_composite(canvas, shadow)
     canvas.paste(board_pil, (pad, pad), mask=board_pil)
@@ -212,7 +224,7 @@ def _render_single_side(
         f"LCEDA-Art2PCB  |  {preset_id.value}  |  {side_tag}  |  "
         f"{geom.width_mm:.1f} x {geom.height_mm:.1f} mm"
     )
-    draw.text((pad, studio_h - max(24, pad // 2)), caption, fill=label_color)
+    draw.text((pad, studio_h - max(30, pad // 2)), caption, fill=label_color)
     return canvas.convert("RGB")
 
 
@@ -221,9 +233,9 @@ def render_physical_preview(
     preset_id: CraftPresetId,
     output_dir: str | Path,
     *,
-    ppmm: float = 16.0,
+    ppmm: float = 32.0,
 ) -> dict[str, Path]:
-    """Render high-resolution front (and back) physical PCB preview images from native geometry."""
+    """Render 4K-class supersampled front (and back) physical PCB preview images from geometry."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
