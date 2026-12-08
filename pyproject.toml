@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lceda-art2pcb"
+version = "0.1.0"
+description = "AI-driven native JLCEDA Pro (.eprj3) art PCB workflow, skill, and CLI/MCP toolkit for beginners."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "LCEDA-Art2PCB Contributors" }]
+keywords = ["lceda", "easyeda", "pcb", "pcb-art", "ai-agent", "mcp", "cli"]
+dependencies = [
+    "pydantic>=2.10.0",
+    "typer>=0.15.0",
+    "rich>=13.9.0",
+    "pillow>=11.0.0",
+    "numpy>=2.0.0",
+    "opencv-python-headless>=4.10.0",
+    "shapely>=2.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+art2pcb = "lceda_art2pcb.cli.main:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lceda_art2pcb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
