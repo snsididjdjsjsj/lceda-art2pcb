@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.polygon import orient
+from shapely.ops import unary_union
 from shapely.validation import make_valid
 
 from lceda_art2pcb.pipeline.layer_split import CraftMasks, DfmCleanupStats
@@ -26,6 +27,14 @@ class EdaPolygonPath:
     @property
     def vertex_count(self) -> int:
         return len(self.outer_mil) + sum(len(h) for h in self.holes_mil)
+
+    @property
+    def approx_outer_area(self) -> float:
+        if len(self.outer_mil) < 3:
+            return 0.0
+        pts = np.asarray(self.outer_mil, dtype=np.float64)
+        x, y = pts[:, 0], pts[:, 1]
+        return float(0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
 
     def to_lceda_complex_polygon(self) -> list[list[float | str]]:
         """Serialize to JLCEDA Pro `TPcbComplexPolygon` array (`[x0, y0, 'L', x1, y1, ...]`)."""
@@ -109,30 +118,38 @@ def _mm_ring_to_mil(
     return out
 
 
+def _extract_polygons(geom: object) -> list[Polygon]:
+    if isinstance(geom, Polygon):
+        return [geom] if not geom.is_empty else []
+    if hasattr(geom, "geoms"):
+        out: list[Polygon] = []
+        for sub in geom.geoms:
+            out.extend(_extract_polygons(sub))
+        return out
+    return []
+
+
 def _shapely_to_eda_polygons(
     geom: Polygon | MultiPolygon,
     *,
     width_mm: float,
     mirror_x: bool,
-    simplify_mm: float = 0.025,
-    min_area_mm2: float = 0.015,
+    simplify_mm: float = 0.02,
+    min_area_mm2: float = 0.012,
 ) -> list[EdaPolygonPath]:
     """Normalize a Shapely geometry into CW-outer / CCW-hole JLCEDA mil polygons."""
     if geom.is_empty:
         return []
     valid = make_valid(geom)
-    geoms = [valid] if isinstance(valid, Polygon) else list(getattr(valid, "geoms", []))
 
     results: list[EdaPolygonPath] = []
-    for g in geoms:
-        if not isinstance(g, Polygon) or g.is_empty or g.area < min_area_mm2:
+    for g in _extract_polygons(valid):
+        if g.area < min_area_mm2:
             continue
         simp = g.simplify(simplify_mm, preserve_topology=True)
-        sub_geoms = [simp] if isinstance(simp, Polygon) else list(getattr(simp, "geoms", []))
-        for sg in sub_geoms:
-            if not isinstance(sg, Polygon) or sg.is_empty or sg.area < min_area_mm2:
+        for sg in _extract_polygons(simp):
+            if sg.area < min_area_mm2:
                 continue
-            # Convert coordinates to Y-up PCB mil space BEFORE orienting so CW/CCW is exact.
             ext_mil = _mm_ring_to_mil(
                 list(sg.exterior.coords), width_mm=width_mm, mirror_x=mirror_x
             )
@@ -143,14 +160,13 @@ def _shapely_to_eda_polygons(
             ]
             if len(ext_mil) < 4:
                 continue
-            mil_poly = make_valid(Polygon(ext_mil, holes_mil))
-            mil_parts = (
-                [mil_poly]
-                if isinstance(mil_poly, Polygon)
-                else [p for p in getattr(mil_poly, "geoms", []) if isinstance(p, Polygon)]
-            )
-            for part in mil_parts:
-                if part.is_empty or part.area < 1.0:
+            outer_p = make_valid(Polygon(ext_mil))
+            if holes_mil:
+                hole_polys = [make_valid(Polygon(h)) for h in holes_mil if len(h) >= 4]
+                if hole_polys:
+                    outer_p = outer_p.difference(unary_union(hole_polys))
+            for part in _extract_polygons(make_valid(outer_p)):
+                if part.area < 1.0:
                     continue
                 # sign=-1.0 in Y-up math space -> CW exterior, CCW interior holes!
                 oriented = orient(part, sign=-1.0)
@@ -162,6 +178,8 @@ def _shapely_to_eda_polygons(
                     for hole in oriented.interiors
                 ]
                 results.append(EdaPolygonPath(outer_mil=outer_pts, holes_mil=hole_pts))
+    # Sort largest exterior first so nested islands always render cleanly on top of outer holes!
+    results.sort(key=lambda p: p.approx_outer_area, reverse=True)
     return results
 
 
@@ -171,50 +189,68 @@ def mask_to_eda_polygons(
     ppmm: float,
     width_mm: float,
     mirror_x: bool = False,
-    simplify_mm: float = 0.03,
-    min_area_mm2: float = 0.02,
+    simplify_mm: float = 0.02,
+    min_area_mm2: float = 0.012,
 ) -> list[EdaPolygonPath]:
-    """Extract outer + hole contours from a binary 0/255 mask into JLCEDA Pro polygons."""
+    """Extract ALL nesting levels (outer + holes + nested islands) safely via RETR_TREE."""
     binary = (mask > 0).astype(np.uint8) * 255
     if int(np.count_nonzero(binary)) == 0:
         return []
 
-    contours, hierarchy = cv2.findContours(binary, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    contours, hierarchy = cv2.findContours(binary, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
     if not contours or hierarchy is None:
         return []
 
     hier = hierarchy[0]
-    min_area_px = max(4.0, min_area_mm2 * ppmm * ppmm)
-    results: list[EdaPolygonPath] = []
+    min_area_px = max(3.0, min_area_mm2 * ppmm * ppmm)
 
+    # Compute nesting depth for every contour: even depth (0, 2, 4...) = solid outer ring,
+    # odd depth (1, 3, 5...) = interior hole belonging to its immediate even-depth parent!
+    depths: list[int] = []
+    for i in range(len(contours)):
+        d = 0
+        parent = int(hier[i][3])
+        while parent != -1:
+            d += 1
+            parent = int(hier[parent][3])
+        depths.append(d)
+
+    results: list[EdaPolygonPath] = []
     for idx, cnt in enumerate(contours):
-        # Only process top-level outer contours (parent == -1); attach direct children as holes.
-        if hier[idx][3] != -1:
+        if depths[idx] % 2 != 0:
             continue
         if cv2.contourArea(cnt) < min_area_px or len(cnt) < 3:
             continue
 
         outer_mm = [(float(pt[0][0]) / ppmm, float(pt[0][1]) / ppmm) for pt in cnt]
-        holes_mm: list[list[tuple[float, float]]] = []
+        outer_poly = make_valid(Polygon(outer_mm))
+        if outer_poly.is_empty:
+            continue
+
+        # Collect direct odd-depth child contours as holes of this solid ring.
+        hole_polys: list[Polygon] = []
         child_idx = int(hier[idx][2])
         while child_idx != -1:
             child_cnt = contours[child_idx]
             if cv2.contourArea(child_cnt) >= min_area_px and len(child_cnt) >= 3:
-                holes_mm.append(
-                    [(float(pt[0][0]) / ppmm, float(pt[0][1]) / ppmm) for pt in child_cnt]
-                )
+                h_mm = [(float(pt[0][0]) / ppmm, float(pt[0][1]) / ppmm) for pt in child_cnt]
+                hp = make_valid(Polygon(h_mm))
+                if not hp.is_empty:
+                    hole_polys.append(hp)
             child_idx = int(hier[child_idx][0])
 
-        poly = Polygon(outer_mm, holes_mm)
+        solid = outer_poly.difference(unary_union(hole_polys)) if hole_polys else outer_poly
         results.extend(
             _shapely_to_eda_polygons(
-                poly,
+                solid,
                 width_mm=width_mm,
                 mirror_x=mirror_x,
                 simplify_mm=simplify_mm,
                 min_area_mm2=min_area_mm2,
             )
         )
+
+    results.sort(key=lambda p: p.approx_outer_area, reverse=True)
     return results
 
 
@@ -225,7 +261,7 @@ def vectorize_artwork(
     back_art: PreparedArtwork | None = None,
     back_masks: CraftMasks | None = None,
     mirror_back_once: bool = True,
-    simplify_mm: float = 0.03,
+    simplify_mm: float = 0.02,
 ) -> BoardVectorGeometry:
     """Convert prepared artwork and split masks into complete JLCEDA Pro vector geometry."""
     width_mm = front_art.width_mm
@@ -233,7 +269,6 @@ def vectorize_artwork(
     width_mil = round(width_mm * MM_TO_MIL, 2)
     height_mil = round(height_mm * MM_TO_MIL, 2)
 
-    # Board outline polyline (closed, CW in Y-up PCB space).
     outline_polys = _shapely_to_eda_polygons(
         front_art.board_polygon_mm,
         width_mm=width_mm,
@@ -308,7 +343,6 @@ def vectorize_artwork(
                 else back_masks.color_silk_rgb.copy()
             )
     else:
-        # Even single-sided art gets a clean balanced bottom copper plane to prevent PCB warping.
         back_copper = list(front_copper)
 
     return BoardVectorGeometry(

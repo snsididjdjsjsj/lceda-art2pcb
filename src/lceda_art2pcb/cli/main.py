@@ -16,6 +16,7 @@ from lceda_art2pcb.bridge.smoke import run_headless_smoke_test
 from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId, DesignSpec
 from lceda_art2pcb.domain.presets import list_presets
 from lceda_art2pcb.pipeline import (
+    audit_artwork_quality,
     prepare_artwork,
     render_physical_preview,
     split_craft_layers,
@@ -278,6 +279,7 @@ def preview(
         back_masks=back_masks,
         mirror_back_once=spec.mirror_back_once,
     )
+    audit = audit_artwork_quality(front_art, front_masks, geom)
     previews = render_physical_preview(geom, spec.preset_id, out_dir)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -287,6 +289,7 @@ def preview(
         "cutout_backend": front_art.cutout_backend,
         "geometry": geom.summary(),
         "dfm_front": front_masks.dfm_stats.__dict__,
+        "quality_audit": audit.__dict__,
         "previews": {k: str(v.resolve()) for k, v in previews.items()},
     }
     summary_path = out_dir / "geometry_summary.json"
@@ -298,22 +301,35 @@ def preview(
     table.add_column("指标", style="cyan")
     table.add_column("值", style="green")
     g = geom.summary()
-    table.add_row("工艺预设", spec.preset_id.value)
+    table.add_row(
+        "工艺预设",
+        f"{spec.preset_id.value} ({front_masks.dfm_stats.detected_input_style})",
+    )
     table.add_row("最终尺寸", f"{g['width_mm']} × {g['height_mm']} mm")
     table.add_row("板框形态 / 抠图", f"{spec.board.shape.value} ({front_art.cutout_backend})")
-    table.add_row("沉金开窗多边形数", str(g["front_solder_open_polys"]))
-    table.add_row("丝印多边形数", str(g["front_silk_polys"]))
-    table.add_row("总顶点数", str(g["total_vertices"]))
     table.add_row(
-        "DFM 碎铜清理 (金/丝印)",
-        f"{front_masks.dfm_stats.speckles_removed_gold} / "
-        f"{front_masks.dfm_stats.speckles_removed_silk}",
+        "材质比例 (黑/金/白)",
+        f"{audit.black_ratio:.1%} / {audit.gold_ratio:.1%} / {audit.white_ratio:.1%}",
     )
+    table.add_row(
+        "图像质量自检",
+        f"{'PASS' if audit.passed else 'FAIL'} | 评分 {audit.score}/100 | "
+        f"边缘保留 {audit.edge_preservation:.1%}",
+    )
+    table.add_row(
+        "沉金开窗 / 丝印多边形",
+        f"{g['front_solder_open_polys']} / {g['front_silk_polys']}",
+    )
+    table.add_row("总顶点数", str(g["total_vertices"]))
     table.add_row("正面预览图", str(previews["front"].resolve()))
     if "back" in previews:
         table.add_row("背面预览图", str(previews["back"].resolve()))
     table.add_row("结构化报告", str(summary_path.resolve()))
     console.print(table)
+    for w_msg in audit.warnings:
+        console.print(f"[yellow]质量提示：[/yellow]{w_msg}")
+    for f_msg in audit.failures:
+        console.print(f"[red]质量未达标：[/red]{f_msg}")
 
 
 if __name__ == "__main__":

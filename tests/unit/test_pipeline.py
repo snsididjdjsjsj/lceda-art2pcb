@@ -10,26 +10,28 @@ from shapely.geometry import Polygon
 
 from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId
 from lceda_art2pcb.pipeline import (
+    audit_artwork_quality,
     prepare_artwork,
     render_physical_preview,
     split_craft_layers,
     vectorize_artwork,
 )
+from lceda_art2pcb.pipeline.vectorize import mask_to_eda_polygons
 
 
 def _create_synthetic_artwork(path: Path, *, with_noise: bool = False) -> Path:
-    img = Image.new("RGB", (600, 400), (15, 15, 20))
+    img = Image.new("RGB", (1200, 800), (242, 242, 246))
     draw = ImageDraw.Draw(img)
-    # Midtone gold circle + bright white highlight star/frame
-    draw.ellipse((150, 70, 450, 330), fill=(175, 165, 130))
-    draw.rectangle((220, 140, 380, 260), fill=(248, 248, 250))
+    # Crisp dark ink outlines + vivid focal accent emblem (high chroma -> ENIG gold)
+    draw.ellipse((300, 140, 900, 660), fill=(248, 245, 242), outline=(18, 18, 22), width=10)
+    draw.rectangle((440, 280, 760, 520), fill=(235, 75, 145), outline=(18, 18, 22), width=8)
     if with_noise:
         arr = np.asarray(img).copy()
         rng = np.random.default_rng(42)
         for _ in range(120):
-            x = int(rng.integers(20, 580))
-            y = int(rng.integers(20, 380))
-            arr[y : y + 2, x : x + 2] = 250
+            x = int(rng.integers(40, 1160))
+            y = int(rng.integers(40, 760))
+            arr[y : y + 3, x : x + 3] = 10
         img = Image.fromarray(arr)
     img.save(path)
     return path
@@ -47,16 +49,24 @@ def _create_transparent_badge(path: Path) -> Path:
 def test_black_gold_enig_pipeline_with_dfm_noise_cleanup(tmp_path: Path) -> None:
     src = _create_synthetic_artwork(tmp_path / "noisy.png", with_noise=True)
     board = BoardConfig(width_mm=60.0, height_mm=40.0, corner_radius_mm=1.5)
-    art = prepare_artwork(src, board, ppmm=12.0)
-    masks = split_craft_layers(art, CraftPresetId.BLACK_GOLD_ENIG, min_feature_mm=0.20)
+    art = prepare_artwork(src, board, ppmm=20.0)
+    masks = split_craft_layers(art, CraftPresetId.BLACK_GOLD_ENIG, min_feature_mm=0.25)
     geom = vectorize_artwork(art, masks)
 
     assert len(geom.outline_mil) >= 4
     assert len(geom.front_copper) >= 1
     assert len(geom.front_solder_open) >= 1
     assert len(geom.front_silk) >= 1
-    # Verify noisy 1-2px speckles were cleaned up by DFM morphology
-    assert masks.dfm_stats.speckles_removed_gold + masks.dfm_stats.speckles_removed_silk >= 1
+    # Verify noisy 1-2px speckles were cleaned up by DFM dust removal
+    total_cleaned = (
+        masks.dfm_stats.speckles_removed_gold
+        + masks.dfm_stats.speckles_removed_silk
+        + masks.dfm_stats.speckles_removed_ink
+    )
+    assert total_cleaned >= 1
+    audit = audit_artwork_quality(art, masks, geom)
+    assert audit.score >= 70.0
+    assert audit.edge_preservation >= 0.55
     # Verify outer polygon orientation is CW in Y-up PCB space (exterior signed area < 0)
     outline_poly = Polygon(geom.outline_mil)
     assert outline_poly.is_valid
@@ -131,3 +141,20 @@ def test_double_sided_back_mirror_once(tmp_path: Path) -> None:
     previews = render_physical_preview(geom, CraftPresetId.BLACK_GOLD_ENIG, tmp_path / "out_ds")
     assert previews["front"].is_file()
     assert previews["back"].is_file()
+
+
+def test_nested_island_inside_hole_is_preserved() -> None:
+    """Regression test: nested white islands inside black outlines must never be erased."""
+    mask = np.zeros((300, 300), dtype=np.uint8)
+    # Outer white box (depth 0)
+    mask[20:280, 20:280] = 255
+    # Black outline hole inside (depth 1)
+    mask[60:240, 60:240] = 0
+    # Nested white island inside the black hole (depth 2)
+    mask[100:200, 100:200] = 255
+
+    polys = mask_to_eda_polygons(mask, ppmm=10.0, width_mm=30.0)
+    # Must preserve BOTH the outer frame (with hole) AND the inner nested island!
+    assert len(polys) == 2
+    assert len(polys[0].holes_mil) == 1
+    assert len(polys[1].holes_mil) == 0
