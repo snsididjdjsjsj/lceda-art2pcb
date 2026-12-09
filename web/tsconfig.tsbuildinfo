@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/types.ts","./src/vite-env.d.ts","./src/components/assethistoryrail.tsx","./src/components/builddrawer.tsx","./src/components/cadinspector2d.tsx","./src/components/pcbviewport3d.tsx","./src/components/prepressinspector.tsx","./src/components/workflowcanvas.tsx"],"version":"5.9.3"}

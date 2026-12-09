@@ -1,0 +1,803 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels';
+import { motion, AnimatePresence } from 'motion/react';
+import { toast } from 'sonner';
+import {
+  Box,
+  ScanEye,
+  Workflow,
+  ArrowUpRight,
+  Loader2,
+  ShieldCheck,
+  PanelLeft,
+  PanelRight,
+  Keyboard,
+} from 'lucide-react';
+import { PcbViewport3D } from './components/PcbViewport3D';
+import { CadInspector2D } from './components/CadInspector2D';
+import { WorkflowCanvas } from './components/WorkflowCanvas';
+import { AssetHistoryRail } from './components/AssetHistoryRail';
+import { PrepressInspector } from './components/PrepressInspector';
+import { BuildDrawer } from './components/BuildDrawer';
+import type {
+  BoardShape,
+  BuildResponse,
+  CraftPresetId,
+  DemoItem,
+  GeometrySummary,
+  HistorySnapshot,
+  LayerUrls,
+  OrderIdCorner,
+  StatusPayload,
+  StylizeResponse,
+  ViewportMode,
+} from './types';
+
+function nowTimeStr(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+export default function App() {
+  const leftPanelRef = usePanelRef();
+  const rightPanelRef = usePanelRef();
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  // Keyboard shortcut trigger counters for 3D & 2D canvases
+  const [flipSeq, setFlipSeq] = useState(0);
+  const [explodeSeq, setExplodeSeq] = useState(0);
+  const [turntableSeq, setTurntableSeq] = useState(0);
+
+  const [status, setStatus] = useState<StatusPayload | null>(null);
+  const [demos, setDemos] = useState<Record<string, DemoItem>>({});
+  const [viewMode, setViewMode] = useState<ViewportMode>('3d');
+
+  // Active design state
+  const [projectName, setProjectName] = useState('Remielle_ArtPCB');
+  const [presetId, setPresetId] = useState<CraftPresetId>('black_gold_enig');
+  const [widthMm, setWidthMm] = useState(100);
+  const [heightMm, setHeightMm] = useState(56);
+  const [thicknessMm, setThicknessMm] = useState(1.6);
+  const [cornerRadiusMm, setCornerRadiusMm] = useState(2.0);
+  const [minFeatureMm, setMinFeatureMm] = useState(0.18);
+  const [shape, setShape] = useState<BoardShape>('rounded_rect');
+  const [addHole, setAddHole] = useState(false);
+  const [holeDia, setHoleDia] = useState(3.2);
+  const [backLabel, setBackLabel] = useState('');
+
+  const [showOrderId, setShowOrderId] = useState(true);
+  const [orderIdCorner, setOrderIdCorner] = useState<OrderIdCorner>('bottom_right');
+
+  const [frontPath, setFrontPath] = useState('assets/demos/demo_black_gold_front.jpg');
+  const [backPath, setBackPath] = useState<string | null>('assets/demos/demo_black_gold_back.jpg');
+  const [frontLabel, setFrontLabel] = useState('Remielle 黑金沉金双面书签');
+  const [backFileLabel, setBackFileLabel] = useState<string | null>('内置背面样例');
+  const [layers, setLayers] = useState<LayerUrls>({});
+  const [hasBack, setHasBack] = useState(true);
+  const [auditScore, setAuditScore] = useState(100.0);
+  const [summary, setSummary] = useState<GeometrySummary | null>(null);
+
+  const [history, setHistory] = useState<HistorySnapshot[]>([]);
+  const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [isRendering, setIsRendering] = useState(false);
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [building, setBuilding] = useState(false);
+  const [buildResult, setBuildResult] = useState<BuildResponse | null>(null);
+  const [buildError, setBuildError] = useState<string | null>(null);
+
+  const pushSnapshot = useCallback((snap: HistorySnapshot) => {
+    setHistory((prev) => [snap, ...prev].slice(0, 14));
+    setActiveSnapshotId(snap.id);
+  }, []);
+
+  const applyDemo = useCallback(
+    (demo: DemoItem) => {
+      setPresetId(demo.id);
+      setWidthMm(demo.width_mm);
+      setHeightMm(demo.height_mm);
+      setThicknessMm(demo.thickness_mm);
+      setCornerRadiusMm(demo.id === 'halftone_retro' ? 3.0 : 2.0);
+      setMinFeatureMm(demo.id === 'cyber_translucent' ? 0.25 : 0.18);
+      setShape(demo.shape);
+      setAddHole(demo.summary.has_lanyard_hole);
+      setFrontPath(demo.source_front);
+      setBackPath(demo.source_back);
+      setFrontLabel(demo.title);
+      setBackFileLabel(demo.source_back ? '内置背面样例' : null);
+      setLayers(demo.layers);
+      setHasBack(demo.has_back);
+      setAuditScore(demo.audit_score);
+      setSummary(demo.summary);
+      setProjectName(`ArtPCB_${demo.id}`);
+      setDirty(false);
+
+      pushSnapshot({
+        id: `demo_${demo.id}_${Date.now()}`,
+        timestamp: nowTimeStr(),
+        label: demo.title,
+        presetId: demo.id,
+        widthMm: demo.width_mm,
+        heightMm: demo.height_mm,
+        thicknessMm: demo.thickness_mm,
+        shape: demo.shape,
+        minFeatureMm: demo.id === 'cyber_translucent' ? 0.25 : 0.18,
+        addHole: demo.summary.has_lanyard_hole,
+        holeDia: 3.2,
+        frontPath: demo.source_front,
+        backPath: demo.source_back,
+        auditScore: demo.audit_score,
+        summary: demo.summary,
+        layers: demo.layers,
+        hasBack: demo.has_back,
+      });
+    },
+    [pushSnapshot]
+  );
+
+  useEffect(() => {
+    fetch('/api/status')
+      .then((r) => r.json())
+      .then((data: StatusPayload) => {
+        setStatus(data);
+        setDemos(data.demos || {});
+        const first = data.demos?.black_gold_enig || Object.values(data.demos || {})[0];
+        if (first) applyDemo(first);
+      })
+      .catch(async () => {
+        try {
+          const r = await fetch('/demos/manifest.json');
+          const m = (await r.json()) as Record<string, DemoItem>;
+          setDemos(m);
+          if (m.black_gold_enig) applyDemo(m.black_gold_enig);
+        } catch {
+          /* ignore */
+        }
+      });
+  }, [applyDemo]);
+
+  const toggleLeftPanel = useCallback(() => {
+    const p = leftPanelRef.current;
+    if (!p) return;
+    if (p.isCollapsed()) {
+      p.expand();
+      setLeftCollapsed(false);
+    } else {
+      p.collapse();
+      setLeftCollapsed(true);
+    }
+  }, [leftPanelRef]);
+
+  const toggleRightPanel = useCallback(() => {
+    const p = rightPanelRef.current;
+    if (!p) return;
+    if (p.isCollapsed()) {
+      p.expand();
+      setRightCollapsed(false);
+    } else {
+      p.collapse();
+      setRightCollapsed(true);
+    }
+  }, [rightPanelRef]);
+
+  // Pro Desktop Keyboard Shortcuts (1/2/3, [, ], Space, E, R, ?)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === '1') setViewMode('3d');
+      else if (e.key === '2') setViewMode('2d');
+      else if (e.key === '3') setViewMode('pipeline');
+      else if (e.key === '[') toggleLeftPanel();
+      else if (e.key === ']') toggleRightPanel();
+      else if (e.code === 'Space') {
+        e.preventDefault();
+        setFlipSeq((s) => s + 1);
+      } else if (e.key.toLowerCase() === 'e') {
+        setExplodeSeq((s) => s + 1);
+      } else if (e.key.toLowerCase() === 'r') {
+        setTurntableSeq((s) => s + 1);
+      } else if (e.key === '?') {
+        setShortcutsOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setShortcutsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [toggleLeftPanel, toggleRightPanel]);
+
+  const handleSelectDemo = (id: CraftPresetId) => {
+    const d = demos[id];
+    if (d) {
+      applyDemo(d);
+      toast(`已切换至「${d.title}」`);
+    }
+  };
+
+  const handleSelectSnapshot = (snap: HistorySnapshot) => {
+    setActiveSnapshotId(snap.id);
+    setPresetId(snap.presetId);
+    setWidthMm(snap.widthMm);
+    setHeightMm(snap.heightMm);
+    setThicknessMm(snap.thicknessMm);
+    setShape(snap.shape);
+    setMinFeatureMm(snap.minFeatureMm);
+    setAddHole(snap.addHole);
+    setHoleDia(snap.holeDia);
+    setFrontPath(snap.frontPath);
+    setBackPath(snap.backPath);
+    setFrontLabel(snap.label);
+    setAuditScore(snap.auditScore);
+    setSummary(snap.summary);
+    setLayers(snap.layers);
+    setHasBack(snap.hasBack);
+    setDirty(false);
+    toast(`已回溯快照「${snap.label}」`);
+  };
+
+  const handleAutoFixCoupon = async () => {
+    const resp = await fetch('/api/preflight', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset_id: presetId,
+        width_mm: widthMm,
+        height_mm: heightMm,
+        thickness_mm: thicknessMm,
+        shape,
+        add_lanyard_hole: addHole,
+        hole_diameter_mm: holeDia,
+        free_coupon_mode: true,
+        auto_fix: true,
+      }),
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      setWidthMm(data.spec.board.width_mm);
+      setHeightMm(data.spec.board.height_mm);
+      setDirty(true);
+      toast.success(
+        `已等比缩进至 ${data.spec.board.width_mm}×${data.spec.board.height_mm}mm（免费券合规）`
+      );
+    }
+  };
+
+  const runLivePreview = useCallback(
+    async (overrideFront?: string, overrideBack?: string | null, customLabel?: string) => {
+      setIsRendering(true);
+      try {
+        const resp = await fetch('/api/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project_name: projectName,
+            preset_id: presetId,
+            front_path: overrideFront ?? frontPath,
+            back_path: overrideBack !== undefined ? overrideBack : backPath,
+            width_mm: widthMm,
+            height_mm: heightMm,
+            thickness_mm: thicknessMm,
+            corner_radius_mm: cornerRadiusMm,
+            min_feature_mm: minFeatureMm,
+            shape,
+            add_lanyard_hole: addHole,
+            hole_diameter_mm: holeDia,
+            free_coupon_mode: true,
+            auto_fix: true,
+          }),
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.ok) {
+          const nextW = data.spec.board.width_mm;
+          const nextH = data.spec.board.height_mm;
+          const nextScore = data.audit?.score ?? 100;
+          const nextHasBack = Boolean(data.layers.back_cutout);
+          setLayers(data.layers);
+          setSummary(data.summary);
+          setAuditScore(nextScore);
+          setHasBack(nextHasBack);
+          setWidthMm(nextW);
+          setHeightMm(nextH);
+          setDirty(false);
+
+          const snapLabel = customLabel || `${frontLabel} (${nextW}×${nextH})`;
+          pushSnapshot({
+            id: `snap_${Date.now()}`,
+            timestamp: nowTimeStr(),
+            label: snapLabel,
+            presetId,
+            widthMm: nextW,
+            heightMm: nextH,
+            thicknessMm,
+            shape,
+            minFeatureMm,
+            addHole,
+            holeDia,
+            frontPath: overrideFront ?? frontPath,
+            backPath: overrideBack !== undefined ? overrideBack : backPath,
+            auditScore: nextScore,
+            summary: data.summary,
+            layers: data.layers,
+            hasBack: nextHasBack,
+          });
+          toast.success(`重算完成 · DFM ${nextScore.toFixed(0)} 分`);
+        }
+      } finally {
+        setIsRendering(false);
+      }
+    },
+    [
+      projectName,
+      presetId,
+      frontPath,
+      backPath,
+      frontLabel,
+      widthMm,
+      heightMm,
+      thicknessMm,
+      cornerRadiusMm,
+      minFeatureMm,
+      shape,
+      addHole,
+      holeDia,
+      pushSnapshot,
+    ]
+  );
+
+  const handleUploadFile = async (targetSide: 'front' | 'back', file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const resp = await fetch(
+      `/api/upload?preset_id=${presetId}&width_mm=${widthMm}&height_mm=${heightMm}`,
+      { method: 'POST', body: fd }
+    );
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const cleanName = file.name.replace(/\.[^.]+$/, '');
+    if (targetSide === 'front') {
+      setFrontPath(data.path);
+      setFrontLabel(cleanName);
+      await runLivePreview(data.path, backPath, cleanName);
+    } else {
+      setBackPath(data.path);
+      setBackFileLabel(file.name);
+      await runLivePreview(frontPath, data.path, `${frontLabel} + 背面`);
+    }
+  };
+
+  const handleCompilePrompt = async (
+    subject: string,
+    syntax: 'novelai_v5' | 'natural',
+    mode: 'generate' | 'edit'
+  ): Promise<StylizeResponse | null> => {
+    const resp = await fetch('/api/stylize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        preset_id: presetId,
+        mode,
+        syntax,
+        subject,
+        width_mm: widthMm,
+        height_mm: heightMm,
+      }),
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as StylizeResponse;
+  };
+
+  const handleBuildProject = async () => {
+    setDrawerOpen(true);
+    setBuilding(true);
+    setBuildError(null);
+    setBuildResult(null);
+    try {
+      const resp = await fetch('/api/build', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_name: projectName.replace(/\s+/g, '_') || 'ArtPCB_Studio',
+          preset_id: presetId,
+          front_path: frontPath,
+          back_path: backPath,
+          width_mm: widthMm,
+          height_mm: heightMm,
+          thickness_mm: thicknessMm,
+          corner_radius_mm: cornerRadiusMm,
+          min_feature_mm: minFeatureMm,
+          shape,
+          add_lanyard_hole: addHole,
+          hole_diameter_mm: holeDia,
+          back_label: backLabel || null,
+          free_coupon_mode: true,
+          auto_fix: true,
+          run_drc: true,
+        }),
+      });
+      if (!resp.ok) {
+        setBuildError((await resp.text()) || '构建服务异常');
+      } else {
+        const res = (await resp.json()) as BuildResponse;
+        setBuildResult(res);
+        if (res.ok) toast.success('原生 .eprj3 构建并验收通过（DRC = 0）');
+      }
+    } catch (e) {
+      setBuildError(e instanceof Error ? e.message : '网络请求失败');
+    } finally {
+      setBuilding(false);
+    }
+  };
+
+  const handleOpenInLceda = async (projectDir: string) => {
+    await fetch('/api/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project_dir: projectDir }),
+    });
+    toast.success('已向嘉立创 EDA 专业版发送打开工程指令');
+  };
+
+  const couponOk = widthMm <= 100 && heightMm <= 100;
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#121214] text-[#F2F2F5]">
+      {/* 48px Minimalist Top Header */}
+      <header className="relative flex h-12 shrink-0 items-center justify-between border-b border-[#26262B] bg-[#18181B] px-3.5">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={toggleLeftPanel}
+            title={leftCollapsed ? '展开画稿栏 ([)' : '收起画稿栏 ([)'}
+            className={`cursor-pointer rounded-md p-1.5 transition-colors ${
+              leftCollapsed
+                ? 'bg-[#28282F] text-[#F2F2F5]'
+                : 'text-[#8E8E98] hover:bg-[#23232A] hover:text-[#F2F2F5]'
+            }`}
+          >
+            <PanelLeft className="h-4 w-4" />
+          </button>
+
+          <span className="text-[14px] font-semibold tracking-tight text-[#F2F2F5]">
+            Art2PCB
+          </span>
+          <span className="text-[#3F3F46]">/</span>
+          <input
+            type="text"
+            value={projectName}
+            onChange={(e) => setProjectName(e.target.value)}
+            aria-label="工程名称"
+            className="w-40 rounded-md border border-transparent bg-transparent px-2 py-1 font-mono text-[13px] text-[#A1A1AA] hover:border-[#2F2F37] focus:border-[#52525E] focus:bg-[#121214] focus:text-white focus:outline-none"
+          />
+        </div>
+
+        {/* Center: Smooth Animated 3-Mode Switcher */}
+        <nav
+          aria-label="工作区模式"
+          className="relative flex items-center rounded-lg border border-[#2B2B33] bg-[#121214] p-1"
+        >
+          {(
+            [
+              { id: '3d', label: '3D 影棚', icon: Box },
+              { id: '2d', label: '2D 检视', icon: ScanEye },
+              { id: 'pipeline', label: '节点工作流', icon: Workflow },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = viewMode === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setViewMode(tab.id)}
+                className={`relative z-10 flex cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-1 text-[13px] transition-colors ${
+                  active ? 'font-medium text-[#F2F2F5]' : 'text-[#8E8E98] hover:text-[#D4D4DC]'
+                }`}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="top-mode-pill"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                    className="absolute inset-0 -z-10 rounded-md bg-[#282830]"
+                  />
+                )}
+                <Icon className="h-3.5 w-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right: Quiet Spec Dot + Shortcuts + Export CTA + Right Toggle */}
+        <div className="flex items-center gap-2">
+          <div className="hidden items-center gap-2 pr-1 font-mono text-[12px] tabular-nums lg:flex">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                couponOk ? 'bg-emerald-400' : 'bg-amber-400'
+              }`}
+            />
+            <span className="text-[#A1A1AA]">
+              {widthMm.toFixed(0)}×{heightMm.toFixed(0)}mm
+            </span>
+            {status?.lceda?.ready && <span className="text-[#52525B]">· EDA 就绪</span>}
+          </div>
+
+          {buildResult && (
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="flex cursor-pointer items-center gap-1 rounded-md bg-emerald-500/15 px-2.5 py-1 font-mono text-[12px] text-emerald-300 hover:bg-emerald-500/25"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              DRC={buildResult.drc_errors ?? 0}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen((v) => !v)}
+            title="键盘快捷键 (?)"
+            className={`cursor-pointer rounded-md p-1.5 transition-colors ${
+              shortcutsOpen
+                ? 'bg-[#28282F] text-[#F2F2F5]'
+                : 'text-[#8E8E98] hover:bg-[#23232A] hover:text-[#F2F2F5]'
+            }`}
+          >
+            <Keyboard className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleBuildProject}
+            disabled={building}
+            className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#F2F2F5] px-3.5 py-1.5 text-[13px] font-medium text-[#141416] transition-all hover:bg-white active:scale-[0.98] disabled:opacity-50"
+          >
+            {building ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            )}
+            <span>导出 .eprj3</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleRightPanel}
+            title={rightCollapsed ? '展开参数栏 (])' : '收起参数栏 (])'}
+            className={`cursor-pointer rounded-md p-1.5 transition-colors ${
+              rightCollapsed
+                ? 'bg-[#28282F] text-[#F2F2F5]'
+                : 'text-[#8E8E98] hover:bg-[#23232A] hover:text-[#F2F2F5]'
+            }`}
+          >
+            <PanelRight className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Minimal Monochrome Keyboard Shortcuts Popover */}
+        <AnimatePresence>
+          {shortcutsOpen && (
+            <motion.div
+              initial={{ opacity: 0, y: 6, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 4, scale: 0.97 }}
+              transition={{ duration: 0.14 }}
+              className="absolute top-13 right-4 z-50 w-64 rounded-xl border border-[#32323B] bg-[#1A1A1F] p-4 shadow-2xl"
+            >
+              <div className="mb-3 text-[13px] font-medium text-[#F2F2F5]">快捷键</div>
+              <div className="space-y-2 text-[12px] text-[#A1A1AA]">
+                {[
+                  ['1 / 2 / 3', '切换 3D / 2D / 节点流'],
+                  ['Space', '翻转正反面'],
+                  ['E', '5 层实体爆破'],
+                  ['R', '展台缓慢自转'],
+                  ['[ / ]', '收起或展开左右栏'],
+                  ['双击 3D', '重置最佳机位'],
+                ].map(([k, desc]) => (
+                  <div key={k} className="flex items-center justify-between">
+                    <span>{desc}</span>
+                    <kbd className="rounded border border-[#34343D] bg-[#121214] px-1.5 py-0.5 font-mono text-[11px] text-[#D4D4DC]">
+                      {k}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </header>
+
+      {/* Resizable 3-Pane Desktop Studio */}
+      <main className="min-h-0 flex-1 overflow-hidden">
+        <Group orientation="horizontal" className="h-full w-full">
+          <Panel
+            id="left-rail"
+            panelRef={leftPanelRef}
+            defaultSize={272}
+            minSize={220}
+            maxSize={420}
+            collapsible
+            collapsedSize={0}
+            onResize={(sz) => setLeftCollapsed(sz.inPixels < 20)}
+          >
+            <AssetHistoryRail
+              demos={demos}
+              activePreset={presetId}
+              onSelectDemo={handleSelectDemo}
+              frontThumb={layers.front_cutout}
+              backThumb={layers.back_cutout}
+              frontLabel={frontLabel}
+              backLabel={backFileLabel}
+              onUploadFile={handleUploadFile}
+              history={history}
+              activeSnapshotId={activeSnapshotId}
+              onSelectSnapshot={handleSelectSnapshot}
+            />
+          </Panel>
+
+          <Separator className="studio-resize-handle" />
+
+          <Panel id="center-stage" minSize="40%">
+            <div className="flex h-full w-full overflow-hidden">
+              {viewMode === '3d' && (
+                <PcbViewport3D
+                  presetId={presetId}
+                  shape={shape}
+                  widthMm={widthMm}
+                  heightMm={heightMm}
+                  thicknessMm={thicknessMm}
+                  cornerRadiusMm={cornerRadiusMm}
+                  layers={layers}
+                  hasBack={hasBack}
+                  isRendering={isRendering}
+                  externalFlipSeq={flipSeq}
+                  externalExplodeToggleSeq={explodeSeq}
+                  externalTurntableToggleSeq={turntableSeq}
+                />
+              )}
+
+              {viewMode === '2d' && (
+                <CadInspector2D
+                  widthMm={widthMm}
+                  heightMm={heightMm}
+                  layers={layers}
+                  hasBack={hasBack}
+                  showOrderId={showOrderId}
+                  orderIdCorner={orderIdCorner}
+                  onToggleOrderId={() => setShowOrderId((v) => !v)}
+                  onChangeOrderIdCorner={setOrderIdCorner}
+                  externalFlipSeq={flipSeq}
+                />
+              )}
+
+              {viewMode === 'pipeline' && (
+                <WorkflowCanvas
+                  presetId={presetId}
+                  onSelectPreset={(p) => {
+                    const d = demos[p];
+                    if (d) applyDemo(d);
+                    else {
+                      setPresetId(p);
+                      setDirty(true);
+                    }
+                  }}
+                  widthMm={widthMm}
+                  heightMm={heightMm}
+                  thicknessMm={thicknessMm}
+                  minFeatureMm={minFeatureMm}
+                  shape={shape}
+                  addHole={addHole}
+                  showOrderId={showOrderId}
+                  onChangeShape={(s) => {
+                    setShape(s);
+                    setDirty(true);
+                  }}
+                  onChangeAddHole={(v) => {
+                    setAddHole(v);
+                    setDirty(true);
+                  }}
+                  onToggleOrderId={() => setShowOrderId((v) => !v)}
+                  layers={layers}
+                  frontLabel={frontLabel}
+                  auditScore={auditScore}
+                  summary={summary}
+                  isRendering={isRendering}
+                  comfyOnline={Boolean(status?.comfyui_novel_studio_online)}
+                  onUploadFile={handleUploadFile}
+                  onRunPreview={() => runLivePreview()}
+                  onRunBuild={handleBuildProject}
+                  onCompilePrompt={handleCompilePrompt}
+                />
+              )}
+            </div>
+          </Panel>
+
+          <Separator className="studio-resize-handle" />
+
+          <Panel
+            id="right-inspector"
+            panelRef={rightPanelRef}
+            defaultSize={312}
+            minSize={260}
+            maxSize={440}
+            collapsible
+            collapsedSize={0}
+            onResize={(sz) => setRightCollapsed(sz.inPixels < 20)}
+          >
+            <PrepressInspector
+              presetId={presetId}
+              onSelectPreset={(p) => {
+                setPresetId(p);
+                if (p === 'cyber_translucent') setThicknessMm(0.8);
+                else if (thicknessMm === 0.8) setThicknessMm(1.6);
+                setDirty(true);
+              }}
+              widthMm={widthMm}
+              heightMm={heightMm}
+              thicknessMm={thicknessMm}
+              cornerRadiusMm={cornerRadiusMm}
+              minFeatureMm={minFeatureMm}
+              shape={shape}
+              addHole={addHole}
+              holeDia={holeDia}
+              backLabel={backLabel}
+              showOrderId={showOrderId}
+              onChangeWidth={(v) => {
+                setWidthMm(v);
+                setDirty(true);
+              }}
+              onChangeHeight={(v) => {
+                setHeightMm(v);
+                setDirty(true);
+              }}
+              onChangeThickness={(v) => {
+                setThicknessMm(v);
+                setDirty(true);
+              }}
+              onChangeRadius={(v) => {
+                setCornerRadiusMm(v);
+                setDirty(true);
+              }}
+              onChangeMinFeature={(v) => {
+                setMinFeatureMm(v);
+                setDirty(true);
+              }}
+              onChangeShape={(s) => {
+                setShape(s);
+                setDirty(true);
+              }}
+              onChangeAddHole={(v) => {
+                setAddHole(v);
+                setDirty(true);
+              }}
+              onChangeHoleDia={(v) => {
+                setHoleDia(v);
+                setDirty(true);
+              }}
+              onChangeBackLabel={setBackLabel}
+              onToggleOrderId={() => setShowOrderId((v) => !v)}
+              onAutoFixCoupon={handleAutoFixCoupon}
+              onApplyPreview={() => runLivePreview()}
+              isRendering={isRendering}
+              dirty={dirty}
+              auditScore={auditScore}
+            />
+          </Panel>
+        </Group>
+      </main>
+
+      <BuildDrawer
+        open={drawerOpen}
+        building={building}
+        result={buildResult}
+        error={buildError}
+        onClose={() => setDrawerOpen(false)}
+        onOpenInLceda={handleOpenInLceda}
+      />
+    </div>
+  );
+}

@@ -68,7 +68,11 @@ uv run art2pcb open --project work/my_pcb/My_ArtPCB
 # 7. 启动标准 FastMCP 服务（供 DSH / Antigravity / Claude / Cursor 等宿主挂载）
 uv run art2pcb mcp
 
-# 8. 一键复现官方 5+1 组真机验收用例（N1/N2/N3/E1/E2/N4）
+# 8. 启动本地桌面级 Web 工作台（Three.js PBR 3D 影棚 + 2D 印前 CAD + React Flow 节点工作流）
+cd web; npm install; npm run build; cd ..
+uv run art2pcb web --port 8765
+
+# 9. 一键复现官方 5+1 组真机验收用例（N1/N2/N3/E1/E2/N4）
 uv run python benchmarks/run_acceptance.py
 ```
 
@@ -84,5 +88,6 @@ uv run pytest tests/unit
 - [x] Iteration 1.1：可插拔 AI 三色版画风格化 + 零损 Lab 分色 + Rust `vtracer` 三次贝塞尔矢量化 + 4K 物理预览与真实 DFM 审计
 - [x] Iteration 1.2：原生 `.eprj3` 全量矢量构建、增量改版（`build / modify / verify`）、独立重开 `DRC=0` 与新手下单核对卡
 - [x] Iteration 1.3：`FastMCP` Server（9 工具）、自动黑/白油与板厚写入、第四种 `cyber_translucent` 透光工艺、6/6 赛事官方真机验收 PASS 及二次元 PCB 专精 AI 生图/重绘/质检 3-Skill 套件
-- [ ] Phase 2：NFC 互动名片模板、小白高质感 Web 工作台、多厂商大模型实测与真实嘉立创实物打板对照
+- [x] Iteration 2.1：桌面级本地 Web 工作台 `LCEDA-Art2PCB Studio`（Three.js WebGL PBR 物理 3D 影棚与 5 层实体爆破、2D 印前 CAD 卷帘对比与 DFM 红区热力图、React Flow 可扩展节点工作流、自由拉伸/折叠分栏与离线思源黑体）
+- [ ] Iteration 2.2：NFC 互动名片线圈模块、多厂商大模型兼容实测与真实嘉立创实物打板对照
 - [ ] Phase 3：演示视频与开源正式发布

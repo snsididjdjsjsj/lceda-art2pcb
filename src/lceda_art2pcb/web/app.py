@@ -1,0 +1,372 @@
+"""FastAPI backend powering LCEDA-Art2PCB Studio (local precision PCB art workbench)."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from lceda_art2pcb.bridge.cli_runner import LcedaCliRunner
+from lceda_art2pcb.bridge.project_builder import open_project_in_lceda
+from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId, DesignSpec
+from lceda_art2pcb.domain.presets import get_preset, list_presets
+from lceda_art2pcb.orchestrator import run_build_pipeline
+from lceda_art2pcb.pipeline import (
+    analyze_image_complexity,
+    audit_artwork_quality,
+    prepare_artwork,
+    render_studio_layers,
+    split_craft_layers,
+    vectorize_artwork,
+)
+from lceda_art2pcb.plugins import get_plugin_registry_snapshot
+from lceda_art2pcb.rules.coupon_rules import auto_fix_spec, evaluate_preflight
+from lceda_art2pcb.stylize import (
+    ComfyUINovelStudioProvider,
+    build_pcb_stylize_prompt,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WEB_SESSIONS_DIR = REPO_ROOT / "work" / "web_sessions"
+WEB_DEMOS_DIR = REPO_ROOT / "web" / "public" / "demos"
+WEB_DIST_DIR = REPO_ROOT / "web" / "dist"
+
+
+class PreflightRequest(BaseModel):
+    preset_id: CraftPresetId = CraftPresetId.BLACK_GOLD_ENIG
+    width_mm: float = 100.0
+    height_mm: float = 56.0
+    thickness_mm: float | None = None
+    shape: BoardShape = BoardShape.ROUNDED_RECT
+    corner_radius_mm: float = 2.0
+    add_lanyard_hole: bool = False
+    hole_diameter_mm: float = 3.2
+    free_coupon_mode: bool = True
+    min_feature_mm: float = 0.18
+    auto_fix: bool = False
+
+
+class StylizeRequest(BaseModel):
+    preset_id: CraftPresetId = CraftPresetId.BLACK_GOLD_ENIG
+    mode: str = "generate"
+    syntax: str = "novelai_v5"
+    subject: str | None = None
+    width_mm: float = 100.0
+    height_mm: float = 56.0
+    side: str = "front"
+    extra_instructions: str | None = None
+
+
+class PreviewRequest(BaseModel):
+    project_name: str = "ArtPCB_Studio"
+    preset_id: CraftPresetId = CraftPresetId.BLACK_GOLD_ENIG
+    front_path: str
+    back_path: str | None = None
+    width_mm: float = 100.0
+    height_mm: float = 56.0
+    thickness_mm: float | None = None
+    shape: BoardShape = BoardShape.ROUNDED_RECT
+    corner_radius_mm: float = 2.0
+    add_lanyard_hole: bool = False
+    hole_diameter_mm: float = 3.2
+    free_coupon_mode: bool = True
+    min_feature_mm: float = 0.18
+    auto_fix: bool = True
+
+
+class BuildRequest(PreviewRequest):
+    back_label: str | None = None
+    run_drc: bool = True
+
+
+class OpenRequest(BaseModel):
+    project_dir: str
+
+
+def _resolve_safe_path(raw: str) -> Path:
+    p = Path(raw)
+    if not p.is_absolute():
+        p = (REPO_ROOT / p).resolve()
+    else:
+        p = p.resolve()
+    if not p.exists():
+        raise HTTPException(status_code=404, detail=f"文件不存在: {raw}")
+    return p
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="LCEDA-Art2PCB Studio API", version="0.2.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    WEB_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    app.mount("/sessions", StaticFiles(directory=str(WEB_SESSIONS_DIR)), name="sessions")
+    if WEB_DEMOS_DIR.exists():
+        app.mount("/demos", StaticFiles(directory=str(WEB_DEMOS_DIR)), name="demos")
+
+    cached_lceda: dict[str, Any] | None = None
+
+    @app.get("/api/status")
+    def api_status() -> dict[str, Any]:
+        nonlocal cached_lceda
+        if cached_lceda is None:
+            try:
+                runner = LcedaCliRunner()
+                ver = runner.version()
+                cached_lceda = {
+                    "ready": True,
+                    "lceda_version": ver,
+                    "lceda_executable": str(runner.executable),
+                }
+            except Exception:
+                cached_lceda = {
+                    "ready": False,
+                    "lceda_version": None,
+                    "lceda_executable": None,
+                }
+        comfy_online = ComfyUINovelStudioProvider().check_available()
+        manifest_path = WEB_DEMOS_DIR / "manifest.json"
+        demos: dict[str, Any] = {}
+        if manifest_path.exists():
+            demos = json.loads(manifest_path.read_text(encoding="utf-8"))
+        presets = [p.model_dump(mode="json") for p in list_presets()]
+        return {
+            "lceda": cached_lceda,
+            "comfyui_novel_studio_online": comfy_online,
+            "presets": presets,
+            "demos": demos,
+            "plugins": get_plugin_registry_snapshot(),
+        }
+
+    @app.get("/api/plugins")
+    def api_plugins() -> dict[str, Any]:
+        return get_plugin_registry_snapshot()
+
+    @app.post("/api/preflight")
+    def api_preflight(req: PreflightRequest) -> dict[str, Any]:
+        preset_cfg = get_preset(req.preset_id)
+        spec = DesignSpec(
+            project_name="Studio_Preflight",
+            preset_id=req.preset_id,
+            board=BoardConfig(
+                width_mm=req.width_mm,
+                height_mm=req.height_mm,
+                thickness_mm=req.thickness_mm or preset_cfg.recommended_thickness_mm,
+                shape=req.shape,
+                corner_radius_mm=req.corner_radius_mm,
+                add_lanyard_hole=req.add_lanyard_hole,
+                hole_diameter_mm=req.hole_diameter_mm,
+                free_coupon_mode=req.free_coupon_mode,
+            ),
+            min_feature_mm=req.min_feature_mm,
+        )
+        if req.auto_fix:
+            spec, report = auto_fix_spec(spec)
+        else:
+            report = evaluate_preflight(spec)
+        return {
+            "spec": spec.model_dump(mode="json"),
+            "report": report.model_dump(mode="json"),
+        }
+
+    @app.post("/api/stylize")
+    def api_stylize(req: StylizeRequest) -> dict[str, Any]:
+        brief = build_pcb_stylize_prompt(
+            req.preset_id,
+            board_width_mm=req.width_mm,
+            board_height_mm=req.height_mm,
+            side=req.side,
+            mode="generate" if req.mode == "generate" else "edit",
+            syntax="novelai_v5" if req.syntax == "novelai_v5" else "natural",
+            subject=req.subject,
+            extra_instructions=req.extra_instructions,
+        )
+        return {
+            "preset_id": brief.preset_id.value,
+            "mode": brief.mode,
+            "syntax": brief.syntax,
+            "aspect_ratio": brief.aspect_ratio_hint,
+            "min_printable_line_mm": brief.min_printable_line_mm,
+            "prompt": brief.prompt,
+            "character_prompt": brief.character_prompt,
+            "undesired_content": brief.undesired_content,
+            "negative_constraints": brief.negative_constraints,
+        }
+
+    @app.post("/api/upload")
+    async def api_upload(
+        file: UploadFile = File(...),  # noqa: B008
+        preset_id: CraftPresetId = CraftPresetId.BLACK_GOLD_ENIG,
+        width_mm: float = 100.0,
+        height_mm: float = 56.0,
+    ) -> dict[str, Any]:
+        session_id = uuid.uuid4().hex[:10]
+        sess_dir = WEB_SESSIONS_DIR / session_id
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        suffix = Path(file.filename or "upload.png").suffix.lower() or ".png"
+        if suffix not in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+            raise HTTPException(status_code=400, detail="仅支持 PNG/JPG/WebP/BMP 图片格式")
+        dst = sess_dir / f"source{suffix}"
+        dst.write_bytes(await file.read())
+
+        board = BoardConfig(width_mm=width_mm, height_mm=height_mm)
+        art = prepare_artwork(dst, board, ppmm=14.0)
+        comp = analyze_image_complexity(art.rgb, art.board_mask, preset_id)
+        return {
+            "session_id": session_id,
+            "path": str(dst.relative_to(REPO_ROOT).as_posix()),
+            "url": f"/sessions/{session_id}/{dst.name}",
+            "complexity": asdict(comp),
+        }
+
+    @app.post("/api/preview")
+    def api_preview(req: PreviewRequest) -> dict[str, Any]:
+        front_p = _resolve_safe_path(req.front_path)
+        back_p = _resolve_safe_path(req.back_path) if req.back_path else None
+        preset_cfg = get_preset(req.preset_id)
+        spec = DesignSpec(
+            project_name=req.project_name,
+            preset_id=req.preset_id,
+            board=BoardConfig(
+                width_mm=req.width_mm,
+                height_mm=req.height_mm,
+                thickness_mm=req.thickness_mm or preset_cfg.recommended_thickness_mm,
+                shape=req.shape,
+                corner_radius_mm=req.corner_radius_mm,
+                add_lanyard_hole=req.add_lanyard_hole,
+                hole_diameter_mm=req.hole_diameter_mm,
+                free_coupon_mode=req.free_coupon_mode,
+            ),
+            min_feature_mm=req.min_feature_mm,
+            front_image=front_p,
+            back_image=back_p,
+        )
+        if req.auto_fix:
+            spec, pf = auto_fix_spec(spec)
+        else:
+            pf = evaluate_preflight(spec)
+        if not pf.passed:
+            return {"ok": False, "preflight": pf.model_dump(mode="json")}
+
+        front_art = prepare_artwork(front_p, spec.board, ppmm=18.0)
+        comp_f = analyze_image_complexity(front_art.rgb, front_art.board_mask, spec.preset_id)
+        masks_f = split_craft_layers(front_art, spec.preset_id, min_feature_mm=spec.min_feature_mm)
+
+        back_art = None
+        masks_b = None
+        if back_p is not None:
+            back_art = prepare_artwork(back_p, spec.board, ppmm=18.0)
+            masks_b = split_craft_layers(
+                back_art, spec.preset_id, min_feature_mm=spec.min_feature_mm
+            )
+
+        geom = vectorize_artwork(
+            front_art, masks_f, back_art=back_art, back_masks=masks_b, mirror_back_once=True
+        )
+        audit_f = audit_artwork_quality(front_art, masks_f, geom)
+        session_id = f"prev_{uuid.uuid4().hex[:8]}"
+        out_dir = WEB_SESSIONS_DIR / session_id
+        layer_files = render_studio_layers(
+            geom,
+            spec.preset_id,
+            out_dir,
+            ppmm=18.0,
+            front_source_rgb=front_art.rgb,
+            back_source_rgb=back_art.rgb if back_art is not None else None,
+            min_feature_mm=spec.min_feature_mm,
+        )
+
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "spec": spec.model_dump(mode="json"),
+            "preflight": pf.model_dump(mode="json"),
+            "complexity": asdict(comp_f),
+            "audit": asdict(audit_f),
+            "summary": geom.summary(),
+            "layers": {k: f"/sessions/{session_id}/{v.name}" for k, v in layer_files.items()},
+        }
+
+    @app.post("/api/build")
+    def api_build(req: BuildRequest) -> dict[str, Any]:
+        front_p = _resolve_safe_path(req.front_path)
+        back_p = _resolve_safe_path(req.back_path) if req.back_path else None
+        preset_cfg = get_preset(req.preset_id)
+        spec = DesignSpec(
+            project_name=req.project_name,
+            preset_id=req.preset_id,
+            board=BoardConfig(
+                width_mm=req.width_mm,
+                height_mm=req.height_mm,
+                thickness_mm=req.thickness_mm or preset_cfg.recommended_thickness_mm,
+                shape=req.shape,
+                corner_radius_mm=req.corner_radius_mm,
+                add_lanyard_hole=req.add_lanyard_hole,
+                hole_diameter_mm=req.hole_diameter_mm,
+                free_coupon_mode=req.free_coupon_mode,
+            ),
+            min_feature_mm=req.min_feature_mm,
+            front_image=front_p,
+            back_image=back_p,
+            back_label_text=req.back_label,
+        )
+        build_id = f"build_{uuid.uuid4().hex[:8]}"
+        work_dir = WEB_SESSIONS_DIR / build_id
+        result = run_build_pipeline(
+            spec,
+            work_dir,
+            auto_fix=req.auto_fix,
+        )
+        bo = result.build_outputs
+        ver = bo.verification
+        zip_url = None
+        if bo.zip_path.exists():
+            zip_url = f"/api/download/{build_id}/{bo.zip_path.name}"
+        checklist_text = ""
+        if bo.order_card_path.exists():
+            checklist_text = bo.order_card_path.read_text(encoding="utf-8")
+        return {
+            "ok": ver.overall == "PASS",
+            "build_id": build_id,
+            "project_dir": str(bo.eprj3_path.parent),
+            "format_valid": ver.format_valid,
+            "drc_errors": ver.drc.error_count if ver.drc else 0,
+            "geometry_summary": result.geometry.summary(),
+            "audit_front": asdict(result.audit_front),
+            "zip_url": zip_url,
+            "checklist_markdown": checklist_text,
+            "notes": ver.honest_boundaries,
+        }
+
+    @app.get("/api/download/{build_id}/{filename}")
+    def api_download(build_id: str, filename: str) -> FileResponse:
+        target = (WEB_SESSIONS_DIR / build_id / filename).resolve()
+        if not target.exists() or WEB_SESSIONS_DIR.resolve() not in target.parents:
+            raise HTTPException(status_code=404, detail="交付文件不存在")
+        return FileResponse(path=str(target), filename=target.name)
+
+    @app.post("/api/open")
+    def api_open(req: OpenRequest) -> dict[str, Any]:
+        proj = _resolve_safe_path(req.project_dir)
+        return open_project_in_lceda(LcedaCliRunner(), proj)
+
+    if WEB_DIST_DIR.exists():
+        app.mount("/", StaticFiles(directory=str(WEB_DIST_DIR), html=True), name="spa")
+
+    return app
+
+
+app = create_app()

@@ -717,5 +717,20 @@ def mcp_server() -> None:
     run_mcp_stdio()
 
 
+@app.command("web")
+def web_studio(
+    host: Annotated[str, typer.Option("--host", help="监听主机地址")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="监听端口")] = 8765,
+) -> None:
+    """启动 LCEDA-Art2PCB Studio 本地 Web 工作台服务。"""
+    import uvicorn
+
+    console.print(
+        f"[bold yellow]LCEDA-Art2PCB Studio[/bold yellow] 正在启动 -> "
+        f"[cyan]http://{host}:{port}[/cyan]"
+    )
+    uvicorn.run("lceda_art2pcb.web.app:app", host=host, port=port, log_level="info")
+
+
 if __name__ == "__main__":
     app()

@@ -25,6 +25,9 @@ dependencies = [
     "svgpathtools>=1.8.0",
     "dghs-imgutils>=0.4.6",
     "mcp>=2.3.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "python-multipart>=0.0.20",
 ]
 
 [project.optional-dependencies]

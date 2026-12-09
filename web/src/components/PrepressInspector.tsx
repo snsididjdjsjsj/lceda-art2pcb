@@ -1,0 +1,404 @@
+import React, { useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import { RefreshCw, AlertTriangle, ChevronDown } from 'lucide-react';
+import type { BoardShape, CraftPresetId } from '../types';
+
+interface PrepressInspectorProps {
+  presetId: CraftPresetId;
+  onSelectPreset: (p: CraftPresetId) => void;
+  widthMm: number;
+  heightMm: number;
+  thicknessMm: number;
+  cornerRadiusMm: number;
+  minFeatureMm: number;
+  shape: BoardShape;
+  addHole: boolean;
+  holeDia: number;
+  backLabel: string;
+  showOrderId: boolean;
+  onChangeWidth: (v: number) => void;
+  onChangeHeight: (v: number) => void;
+  onChangeThickness: (v: number) => void;
+  onChangeRadius: (v: number) => void;
+  onChangeMinFeature: (v: number) => void;
+  onChangeShape: (s: BoardShape) => void;
+  onChangeAddHole: (v: boolean) => void;
+  onChangeHoleDia: (v: number) => void;
+  onChangeBackLabel: (v: string) => void;
+  onToggleOrderId: () => void;
+  onAutoFixCoupon: () => void;
+  onApplyPreview: () => void;
+  isRendering: boolean;
+  dirty: boolean;
+  auditScore: number;
+}
+
+const CRAFTS: { id: CraftPresetId; label: string; dot: string }[] = [
+  { id: 'black_gold_enig', label: '黑金沉金', dot: 'bg-[#D4AF37]' },
+  { id: 'white_color_silk', label: '白油彩印', dot: 'bg-[#F4F4F5]' },
+  { id: 'cyber_translucent', label: '0.8 透光', dot: 'bg-[#F59E0B]' },
+  { id: 'halftone_retro', label: '沉金半调', dot: 'bg-[#A1A1AA]' },
+];
+
+const THICKNESS_OPTIONS = [0.8, 1.0, 1.2, 1.6];
+
+export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
+  presetId,
+  onSelectPreset,
+  widthMm,
+  heightMm,
+  thicknessMm,
+  cornerRadiusMm,
+  minFeatureMm,
+  shape,
+  addHole,
+  holeDia,
+  backLabel,
+  showOrderId,
+  onChangeWidth,
+  onChangeHeight,
+  onChangeThickness,
+  onChangeRadius,
+  onChangeMinFeature,
+  onChangeShape,
+  onChangeAddHole,
+  onChangeHoleDia,
+  onChangeBackLabel,
+  onToggleOrderId,
+  onAutoFixCoupon,
+  onApplyPreview,
+  isRendering,
+  dirty,
+  auditScore,
+}) => {
+  // Progressive Disclosure: advanced mechanical & DFM tuning starts neatly folded!
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const overCoupon = widthMm > 100 || heightMm > 100;
+
+  return (
+    <aside className="flex h-full w-full flex-col bg-[#18181B] select-none">
+      {/* Header */}
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#26262B] px-5">
+        <span className="text-[14px] font-medium text-[#F2F2F5]">板卡参数</span>
+        <span className="font-mono text-[12px] tabular-nums text-emerald-400">
+          DFM {auditScore.toFixed(0)}
+        </span>
+      </div>
+
+      {/* Clean, breathing inspector body */}
+      <div className="flex-1 divide-y divide-[#26262B] overflow-y-auto">
+        {/* 1. Craft Selector */}
+        <div className="p-5">
+          <div className="mb-3 text-[12px] font-medium text-[#8E8E98]">表面工艺</div>
+          <div className="grid grid-cols-2 gap-2">
+            {CRAFTS.map((c) => {
+              const active = presetId === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => onSelectPreset(c.id)}
+                  className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-[13px] transition-colors ${active
+                      ? 'border-[#52525E] bg-[#26262D] font-medium text-[#F2F2F5]'
+                      : 'border-[#2A2A32] bg-[#141417] text-[#A1A1AA] hover:border-[#3E3E48] hover:text-[#F2F2F5]'
+                    }`}
+                >
+                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${c.dot}`} />
+                  <span>{c.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 2. Dimensions */}
+        <div className="space-y-4 p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-[12px] font-medium text-[#8E8E98]">板幅尺寸 (mm)</span>
+            <span
+              className={`text-[12px] ${overCoupon ? 'text-amber-400' : 'text-emerald-400'}`}
+            >
+              {overCoupon ? '超免费券红线' : '免费券合规'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[#8E8E98]">宽度 W</span>
+              <input
+                type="number"
+                min={20}
+                max={150}
+                step={1}
+                value={widthMm}
+                onChange={(e) => onChangeWidth(Math.max(20, Number(e.target.value) || 20))}
+                className="w-full rounded-lg border border-[#2F2F37] bg-[#121214] px-3 py-2 font-mono text-[14px] tabular-nums text-[#F2F2F5] focus:border-[#52525E] focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-[12px] text-[#8E8E98]">高度 H</span>
+              <input
+                type="number"
+                min={20}
+                max={150}
+                step={1}
+                value={heightMm}
+                onChange={(e) => onChangeHeight(Math.max(20, Number(e.target.value) || 20))}
+                className="w-full rounded-lg border border-[#2F2F37] bg-[#121214] px-3 py-2 font-mono text-[14px] tabular-nums text-[#F2F2F5] focus:border-[#52525E] focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <div className="space-y-3 pt-1">
+            <input
+              type="range"
+              min={30}
+              max={125}
+              step={1}
+              value={widthMm}
+              onChange={(e) => onChangeWidth(Number(e.target.value))}
+              aria-label="宽度"
+              className="studio-range w-full"
+            />
+            <input
+              type="range"
+              min={30}
+              max={125}
+              step={1}
+              value={heightMm}
+              onChange={(e) => onChangeHeight(Number(e.target.value))}
+              aria-label="高度"
+              className="studio-range w-full"
+            />
+          </div>
+
+          <AnimatePresence>
+            {overCoupon && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                className="overflow-hidden"
+              >
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-[13px] text-amber-200">
+                  <div className="flex items-center gap-2 font-medium text-amber-300">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>超出 100×100mm 免费券尺寸</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onAutoFixCoupon}
+                    className="mt-2.5 w-full cursor-pointer rounded-md bg-amber-400 py-1.5 text-[13px] font-medium text-[#141416] hover:bg-amber-300"
+                  >
+                    等比缩进 100mm 红线
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Outline Shape */}
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            {(
+              [
+                { id: 'rounded_rect', label: '圆角矩形' },
+                { id: 'contour', label: '异形轮廓' },
+              ] as const
+            ).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onChangeShape(s.id)}
+                className={`cursor-pointer rounded-lg border py-2 text-[13px] transition-colors ${shape === s.id
+                    ? 'border-[#52525E] bg-[#26262D] font-medium text-[#F2F2F5]'
+                    : 'border-[#2A2A32] bg-[#141417] text-[#A1A1AA] hover:text-[#F2F2F5]'
+                  }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 3. Progressive Disclosure Accordion: Advanced Mechanical & Prepress */}
+        <div className="p-5">
+          <button
+            type="button"
+            onClick={() => setAdvancedOpen((v) => !v)}
+            className="flex w-full cursor-pointer items-center justify-between text-left"
+          >
+            <span className="text-[13px] font-medium text-[#D4D4DC]">进阶印前与机械设置</span>
+            <ChevronDown
+              className={`h-4 w-4 text-[#8E8E98] transition-transform duration-200 ${advancedOpen ? 'rotate-180' : ''
+                }`}
+            />
+          </button>
+
+          <AnimatePresence initial={false}>
+            {advancedOpen && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 'auto', opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                className="overflow-hidden"
+              >
+                <div className="space-y-4 pt-4">
+                  {/* Thickness */}
+                  <div>
+                    <div className="mb-2 flex justify-between text-[13px]">
+                      <span className="text-[#A1A1AA]">FR-4 板厚</span>
+                      <span className="font-mono tabular-nums text-[#F2F2F5]">
+                        {thicknessMm.toFixed(1)} mm
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {THICKNESS_OPTIONS.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => onChangeThickness(t)}
+                          className={`cursor-pointer rounded-md border py-1.5 font-mono text-[12px] tabular-nums ${Math.abs(thicknessMm - t) < 0.05
+                              ? 'border-[#52525E] bg-[#26262D] text-[#F2F2F5]'
+                              : 'border-[#2A2A32] bg-[#141417] text-[#8E8E98] hover:text-[#F2F2F5]'
+                            }`}
+                        >
+                          {t.toFixed(1)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Corner Radius */}
+                  {shape === 'rounded_rect' && (
+                    <div>
+                      <div className="mb-1.5 flex justify-between text-[13px]">
+                        <span className="text-[#A1A1AA]">圆角半径</span>
+                        <span className="font-mono tabular-nums text-[#F2F2F5]">
+                          R{cornerRadiusMm.toFixed(1)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={8}
+                        step={0.5}
+                        value={cornerRadiusMm}
+                        onChange={(e) => onChangeRadius(Number(e.target.value))}
+                        className="studio-range w-full"
+                      />
+                    </div>
+                  )}
+
+                  {/* Min Printable Line Width */}
+                  <div>
+                    <div className="mb-1.5 flex justify-between text-[13px]">
+                      <span className="text-[#A1A1AA]">最小特征线宽</span>
+                      <span className="font-mono tabular-nums text-[#F2F2F5]">
+                        {minFeatureMm.toFixed(2)} mm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.14}
+                      max={0.35}
+                      step={0.01}
+                      value={minFeatureMm}
+                      onChange={(e) => onChangeMinFeature(Number(e.target.value))}
+                      className="studio-range w-full"
+                    />
+                  </div>
+
+                  {/* Lanyard Hole */}
+                  <div className="flex items-center justify-between text-[13px]">
+                    <span className="text-[#D4D4DC]">质心防歪挂孔</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={addHole}
+                      onClick={() => onChangeAddHole(!addHole)}
+                      className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors ${addHole ? 'bg-[#F2F2F5]' : 'bg-[#32323A]'
+                        }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${addHole ? 'translate-x-4 bg-[#141416]' : 'translate-x-0 bg-[#8E8E98]'
+                          }`}
+                      />
+                    </button>
+                  </div>
+
+                  {addHole && (
+                    <div>
+                      <div className="mb-1.5 flex justify-between text-[12px] text-[#8E8E98]">
+                        <span>挂孔孔径</span>
+                        <span className="font-mono tabular-nums text-[#F2F2F5]">
+                          Ø{holeDia.toFixed(1)} mm
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={2.2}
+                        max={5.0}
+                        step={0.1}
+                        value={holeDia}
+                        onChange={(e) => onChangeHoleDia(Number(e.target.value))}
+                        className="studio-range w-full"
+                      />
+                    </div>
+                  )}
+
+                  {/* Order ID Safe-Zone */}
+                  <div className="flex items-center justify-between text-[13px]">
+                    <span className="text-[#D4D4DC]">2D 客编避让标记</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={showOrderId}
+                      onClick={onToggleOrderId}
+                      className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors ${showOrderId ? 'bg-[#F2F2F5]' : 'bg-[#32323A]'
+                        }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${showOrderId ? 'translate-x-4 bg-[#141416]' : 'translate-x-0 bg-[#8E8E98]'
+                          }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Back Label */}
+                  <div>
+                    <label className="mb-1.5 block text-[13px] text-[#A1A1AA]">背面丝印署名</label>
+                    <input
+                      type="text"
+                      value={backLabel}
+                      onChange={(e) => onChangeBackLabel(e.target.value)}
+                      placeholder="例如：ArtPCB-001"
+                      className="w-full rounded-lg border border-[#2F2F37] bg-[#121214] px-3 py-2 font-mono text-[13px] text-[#F2F2F5] placeholder-[#52525B] focus:border-[#52525E] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </div>
+
+      {/* Bottom Sticky Apply Button */}
+      <div className="border-t border-[#26262B] p-4">
+        <button
+          type="button"
+          disabled={isRendering}
+          onClick={onApplyPreview}
+          className={`flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg py-2.5 text-[14px] font-medium transition-colors disabled:opacity-50 ${dirty
+              ? 'bg-[#F2F2F5] text-[#141416] hover:bg-white'
+              : 'border border-[#34343D] bg-[#222228] text-[#F2F2F5] hover:bg-[#2B2B33]'
+            }`}
+        >
+          <RefreshCw className={`h-4 w-4 ${isRendering ? 'animate-spin' : ''}`} />
+          <span>{dirty ? '应用并重算实板' : '重新矢量化预览'}</span>
+        </button>
+      </div>
+    </aside>
+  );
+};

@@ -2,7 +2,7 @@
 
 from .layer_split import CraftMasks, DfmCleanupStats, split_craft_layers
 from .preprocess import PreparedArtwork, prepare_artwork
-from .preview import render_physical_preview
+from .preview import render_physical_preview, render_studio_layers
 from .quality_audit import (
     InputComplexityReport,
     QualityAuditReport,
@@ -23,6 +23,7 @@ __all__ = [
     "audit_artwork_quality",
     "prepare_artwork",
     "render_physical_preview",
+    "render_studio_layers",
     "split_craft_layers",
     "vectorize_artwork",
 ]

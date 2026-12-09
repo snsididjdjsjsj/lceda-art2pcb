@@ -25,6 +25,10 @@ credentials.json
 *.key
 *.pem
 
+# Web frontend build & dependencies
+web/node_modules/
+web/dist/
+
 # OS & IDE
 .DS_Store
 Thumbs.db

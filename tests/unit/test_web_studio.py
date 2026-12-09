@@ -1,0 +1,94 @@
+"""Unit tests for LCEDA-Art2PCB Studio Web API, Plugin Registry, and PBR/DFM Layer Exporter."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+from lceda_art2pcb.domain.models import BoardConfig, CraftPresetId
+from lceda_art2pcb.pipeline import (
+    prepare_artwork,
+    render_studio_layers,
+    split_craft_layers,
+    vectorize_artwork,
+)
+from lceda_art2pcb.plugins import get_plugin_registry_snapshot
+from lceda_art2pcb.web.app import create_app
+
+
+def test_plugin_registry_exposes_crafts_providers_addons_and_stages() -> None:
+    snap = get_plugin_registry_snapshot()
+    assert len(snap["crafts"]) == 4
+    assert len(snap["ai_providers"]) >= 3
+    assert len(snap["addons"]) >= 5
+    assert len(snap["pipeline_stages"]) == 5
+
+
+def test_render_studio_layers_exports_full_pbr_maps_and_dfm_heatmap(tmp_path: Path) -> None:
+    img = Image.new("RGB", (600, 360), (250, 250, 250))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 40, 220, 320), fill=(15, 15, 18))
+    draw.ellipse((280, 90, 480, 270), fill=(215, 175, 55))
+    src = tmp_path / "sample.png"
+    img.save(src)
+
+    board = BoardConfig(width_mm=90.0, height_mm=54.0, thickness_mm=1.6)
+    art = prepare_artwork(src, board, ppmm=12.0)
+    masks = split_craft_layers(art, CraftPresetId.BLACK_GOLD_ENIG, min_feature_mm=0.18)
+    geom = vectorize_artwork(art, masks)
+    out = render_studio_layers(
+        geom,
+        CraftPresetId.BLACK_GOLD_ENIG,
+        tmp_path / "pbr",
+        ppmm=12.0,
+        front_source_rgb=art.rgb,
+        min_feature_mm=0.18,
+    )
+
+    for key in (
+        "front_cutout",
+        "front_substrate",
+        "front_gold",
+        "front_silk",
+        "front_metalness",
+        "front_roughness",
+        "front_bump",
+        "front_emissive",
+        "front_dfm_heatmap",
+        "front_source",
+    ):
+        assert key in out and out[key].exists() and out[key].stat().st_size > 100
+
+
+def test_web_studio_api_endpoints_and_live_preview(tmp_path: Path) -> None:
+    app = create_app()
+    client = TestClient(app)
+
+    r_plugins = client.get("/api/plugins")
+    assert r_plugins.status_code == 200
+    assert len(r_plugins.json()["crafts"]) == 4
+
+    r_pf = client.post(
+        "/api/preflight",
+        json={"preset_id": "black_gold_enig", "width_mm": 125, "height_mm": 90, "auto_fix": True},
+    )
+    assert r_pf.status_code == 200
+    assert r_pf.json()["spec"]["board"]["width_mm"] == 100.0
+    assert r_pf.json()["report"]["passed"] is True
+
+    r_st = client.post(
+        "/api/stylize",
+        json={
+            "preset_id": "cyber_translucent",
+            "mode": "generate",
+            "syntax": "novelai_v5",
+            "subject": "cyberpunk anime girl",
+        },
+    )
+    assert r_st.status_code == 200
+    body = r_st.json()
+    assert "{" in body["prompt"]
+    assert body["character_prompt"]
+    assert body["undesired_content"]
