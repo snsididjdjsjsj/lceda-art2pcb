@@ -24,6 +24,7 @@ dependencies = [
     "rembg[cpu]>=2.0.89",
     "svgpathtools>=1.8.0",
     "dghs-imgutils>=0.4.6",
+    "mcp>=2.3.0",
 ]
 
 [project.optional-dependencies]

@@ -12,9 +12,11 @@ from rich.table import Table
 
 from lceda_art2pcb import __version__
 from lceda_art2pcb.bridge.cli_runner import LcedaCliError, LcedaCliRunner
+from lceda_art2pcb.bridge.project_builder import open_project_in_lceda
 from lceda_art2pcb.bridge.smoke import run_headless_smoke_test
 from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId, DesignSpec
-from lceda_art2pcb.domain.presets import list_presets
+from lceda_art2pcb.domain.presets import get_preset, list_presets
+from lceda_art2pcb.mcp import run_mcp_stdio
 from lceda_art2pcb.orchestrator import (
     FullBuildResult,
     run_build_pipeline,
@@ -119,6 +121,9 @@ def preflight(
     width_mm: Annotated[float, typer.Option("--width", help="板宽 (mm)")] = 90.0,
     height_mm: Annotated[float, typer.Option("--height", help="板高 (mm)")] = 55.0,
     corner_radius_mm: Annotated[float, typer.Option("--radius", help="圆角半径 (mm)")] = 1.5,
+    thickness_mm: Annotated[
+        float | None, typer.Option("--thickness", help="板厚 (mm)，默认按预设推荐值")
+    ] = None,
     min_feature_mm: Annotated[
         float, typer.Option("--min-feature", help="最小特征宽度 (mm)")
     ] = 0.18,
@@ -264,6 +269,9 @@ def preview(
     width_mm: Annotated[float, typer.Option("--width", help="板宽 (mm)")] = 90.0,
     height_mm: Annotated[float, typer.Option("--height", help="板高 (mm)")] = 55.0,
     corner_radius_mm: Annotated[float, typer.Option("--radius", help="圆角半径 (mm)")] = 1.5,
+    thickness_mm: Annotated[
+        float | None, typer.Option("--thickness", help="板厚 (mm)，默认按预设推荐值")
+    ] = None,
     min_feature_mm: Annotated[
         float, typer.Option("--min-feature", help="最小特征宽度 (mm)")
     ] = 0.18,
@@ -486,6 +494,9 @@ def build(
     width_mm: Annotated[float, typer.Option("--width", help="板宽 (mm)")] = 90.0,
     height_mm: Annotated[float, typer.Option("--height", help="板高 (mm)")] = 55.0,
     corner_radius_mm: Annotated[float, typer.Option("--radius", help="圆角半径 (mm)")] = 1.5,
+    thickness_mm: Annotated[
+        float | None, typer.Option("--thickness", help="板厚 (mm)，默认按预设推荐值")
+    ] = None,
     min_feature_mm: Annotated[
         float, typer.Option("--min-feature", help="最小特征宽度 (mm)")
     ] = 0.18,
@@ -509,6 +520,7 @@ def build(
     json_output: Annotated[bool, typer.Option("--json", help="以 JSON 格式输出结果")] = False,
 ) -> None:
     """端到端生成嘉立创EDA 原生 .eprj3 工程并跑通格式校验、独立重开 DRC=0 与下单核对卡。"""
+    preset_cfg = get_preset(preset)
     spec = DesignSpec(
         project_name=project_name,
         preset_id=preset,
@@ -516,6 +528,9 @@ def build(
             width_mm=width_mm,
             height_mm=height_mm,
             corner_radius_mm=corner_radius_mm,
+            thickness_mm=(
+                thickness_mm if thickness_mm is not None else preset_cfg.recommended_thickness_mm
+            ),
             shape=shape,
             free_coupon_mode=free_coupon,
             add_lanyard_hole=lanyard_hole,
@@ -655,6 +670,34 @@ def verify(
 
     if report.overall != "PASS":
         raise typer.Exit(code=1)
+
+
+@app.command("open")
+def open_lceda(
+    project: Annotated[
+        Path, typer.Option("--project", help="要打开的 .eprj3 文件或其工程目录")
+    ],
+    screenshot: Annotated[
+        Path | None, typer.Option("--screenshot", help="可选：保存实机画布 2D 渲染截图 PNG 路径")
+    ] = None,
+    lceda_bin: Annotated[
+        Path | None, typer.Option("--lceda-bin", help="手动指定 lceda-pro.exe 路径")
+    ] = None,
+) -> None:
+    """在桌面可视化打开嘉立创EDA专业版并载入目标 .eprj3（自动缩放到全板）。"""
+    try:
+        runner = LcedaCliRunner(executable=lceda_bin)
+        res = open_project_in_lceda(runner, project, capture_screenshot_path=screenshot)
+    except (FileNotFoundError, LcedaCliError) as exc:
+        console.print(f"[red]打开工程失败：[/red]{exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+@app.command("mcp")
+def mcp_server() -> None:
+    """启动标准 FastMCP stdio 服务，供 DSH / Antigravity / Claude / Cursor 等宿主挂载。"""
+    run_mcp_stdio()
 
 
 if __name__ == "__main__":

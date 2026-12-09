@@ -178,7 +178,11 @@ def _render_single_side(
     img[exposed_gold > 0] = gold_tex[exposed_gold > 0]
 
     bare_fr4 = cv2.bitwise_and(solder_open, cv2.bitwise_not(copper_mask))
-    img[bare_fr4 > 0] = np.array([154, 146, 108], dtype=np.uint8)
+    if preset_id == CraftPresetId.CYBER_TRANSLUCENT:
+        # Warm luminous backlit FR-4 amber-gold glow for 0.8mm translucent light-art boards!
+        img[bare_fr4 > 0] = np.array([248, 214, 118], dtype=np.uint8)
+    else:
+        img[bare_fr4 > 0] = np.array([154, 146, 108], dtype=np.uint8)
 
     printable_silk = cv2.bitwise_and(silk_mask, cv2.bitwise_not(solder_open))
     img[printable_silk > 0] = silk_color

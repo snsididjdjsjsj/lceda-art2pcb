@@ -21,9 +21,10 @@ description: 面向零基础用户的嘉立创EDA专业版原生电路板艺术�
 
 ## 标准工作流（Diagnose → Stylize → Preview & Vision QA → Build & Verify）
 
-1. `art2pcb doctor`：检查本机 `lceda-pro` 可执行文件、版本及桥接状态。
-2. `art2pcb presets`：根据用户意图选择工艺预设（`black_gold_enig` / `white_color_silk` / `halftone_retro`）。
-3. `art2pcb preflight`：校验输入尺寸、工艺边界与免费券合规项；若触发告警，应用自动修复并二次预检。
-4. `art2pcb stylize`（针对繁碎彩图转黑金沉金）：按目标板框尺寸与物理线宽约束生成 PCB 专用三色版画重绘任务包（`host_agent` / `gemini` / `comfyui`），产出干净无杂字的三色版画主稿。
-5. `art2pcb preview`：执行零损三色 Lab 分色、物理 DFM 净尘、Rust `vtracer` 三次贝塞尔矢量化、4K 超采样物理预览与物理线宽/碎斑自检，并由 Agent 视觉复核预览图。
-6. `art2pcb build` / `art2pcb modify`：将验收通过的原生几何写入 `.eprj3` 工程，跑通 `format validate`、独立重开 `pcb_Drc` 零错误与新手 `README_下单核对卡.md` 交付。
+1. `art2pcb doctor` / MCP `lceda_doctor`：检查本机 `lceda-pro` 可执行文件、版本及桥接状态。
+2. `art2pcb presets` / MCP `list_craft_presets`：根据用户意图选择工艺预设（`black_gold_enig` / `white_color_silk` / `halftone_retro` / `cyber_translucent`）。
+3. `art2pcb preflight` / MCP `preflight_check`：校验输入尺寸、工艺边界与免费券合规项；若触发告警，应用自动修复并二次预检。
+4. `art2pcb stylize` / MCP `stylize_artwork`（针对繁碎彩图转黑金沉金）：按目标板框尺寸与物理线宽约束生成 PCB 专用三色版画重绘任务包（`host_agent` / `gemini` / `comfyui`），产出干净无杂字的三色版画主稿。
+5. `art2pcb preview` / MCP `preview_artwork`：执行零损三色 Lab 分色、物理 DFM 净尘、Rust `vtracer` 三次贝塞尔矢量化、4K 超采样物理预览与物理线宽/碎斑自检，并由 Agent 视觉复核预览图。
+6. `art2pcb build` / `art2pcb modify`（MCP `build_pcb_project` / `modify_pcb_project`）：将验收通过的原生几何写入 `.eprj3` 工程（自动写入默认黑/白板色与板厚），跑通 `format validate`、板框闭合门禁、独立重开 `pcb_Drc` 零错误与新手 `README_下单核对卡.md` 交付。
+7. `art2pcb open` / MCP `open_in_lceda`：直接在用户桌面拉起嘉立创EDA专业版可视化打开生成的 `.eprj3` 并缩放到全板，方便用户直接核对 2D/3D 预览与下单。

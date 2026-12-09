@@ -1,6 +1,14 @@
 """Unit tests for LcedaCliRunner envelope parsing and error handling."""
 
-from lceda_art2pcb.bridge.cli_runner import _extract_json_envelope
+from pathlib import Path
+
+import pytest
+
+from lceda_art2pcb.bridge.cli_runner import (
+    LcedaCliError,
+    _extract_json_envelope,
+    find_lceda_executable,
+)
 
 
 def test_extract_clean_json_envelope() -> None:
@@ -29,3 +37,8 @@ def test_extract_empty_stdout_fails_gracefully() -> None:
     env = _extract_json_envelope("", "spawn failed", 1)
     assert env.ok is False
     assert "spawn failed" in env.error["message"]
+
+
+def test_explicit_missing_executable_raises_error() -> None:
+    with pytest.raises(LcedaCliError):
+        find_lceda_executable(Path("C:/nonexistent/lceda-pro-does-not-exist.exe"))

@@ -21,6 +21,10 @@
 - 架构设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 研发路线图与验收标准：[docs/ROADMAP.md](docs/ROADMAP.md)
 - 赛事立项申报书：[docs/PROPOSAL.md](docs/PROPOSAL.md)
+- 小白免费券避坑指南：[docs/FREE_COUPON_GUIDE.md](docs/FREE_COUPON_GUIDE.md)
+- MCP 与多宿主挂载指南：[docs/MCP_INTEGRATION.md](docs/MCP_INTEGRATION.md)
+- 多厂商大模型兼容评测：[docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md)
+- 官方 5+1 组真机验收报告：[benchmarks/ACCEPTANCE_REPORT.md](benchmarks/ACCEPTANCE_REPORT.md)
 - Agent Skill 定义：[skills/lceda-art2pcb/SKILL.md](skills/lceda-art2pcb/SKILL.md)
 
 ## 快速开始（Phase 0 开发版）
@@ -49,8 +53,17 @@ uv run art2pcb build --name My_ArtPCB --front front.jpg --back back.jpg --preset
 # 4. 在原 .eprj3 上增量改版（改尺寸/挂孔/铭牌，保留免费券约束并自动复验 DRC=0）
 uv run art2pcb modify --work-dir work/my_pcb --width 85 --height 48 --hole --hole-dia 3.5 --back-label "LCEDA-Art2PCB"
 
-# 5. 对任意现有 .eprj3 独立执行格式校验与重开 DRC 验收
+# 5. 对任意现有 .eprj3 独立执行格式校验、板框闭合门禁与重开 DRC 验收
 uv run art2pcb verify --project work/my_pcb/My_ArtPCB
+
+# 6. 在桌面可视化拉起嘉立创EDA专业版打开工程（可选截屏）
+uv run art2pcb open --project work/my_pcb/My_ArtPCB
+
+# 7. 启动标准 FastMCP 服务（供 DSH / Antigravity / Claude / Cursor 等宿主挂载）
+uv run art2pcb mcp
+
+# 8. 一键复现官方 5+1 组真机验收用例（N1/N2/N3/E1/E2/N4）
+uv run python benchmarks/run_acceptance.py
 ```
 
 ### 运行单元测试

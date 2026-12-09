@@ -596,13 +596,24 @@ def vectorize_artwork(
             round(hd * MM_TO_MIL, 2),
         )
 
-    front_copper = _shapely_to_eda_polygons(
-        front_art.safe_copper_polygon_mm,
-        width_mm=width_mm,
-        mirror_x=False,
-        simplify_mm=0.015,
-        min_area_mm2=0.5,
-    )
+    if front_masks.preset_id == CraftPresetId.CYBER_TRANSLUCENT:
+        # Backlit FR-4 craft carves translucent windows out of BOTH top & bottom copper planes
+        # and opens BOTH top & bottom solder masks in exact alignment!
+        front_copper = mask_to_eda_polygons(
+            front_masks.copper_mask,
+            ppmm=front_art.ppmm,
+            width_mm=width_mm,
+            mirror_x=False,
+            simplify_mm=max(simplify_mm, 0.015),
+        )
+    else:
+        front_copper = _shapely_to_eda_polygons(
+            front_art.safe_copper_polygon_mm,
+            width_mm=width_mm,
+            mirror_x=False,
+            simplify_mm=0.015,
+            min_area_mm2=0.5,
+        )
     front_is_ht = front_masks.preset_id == CraftPresetId.HALFTONE_RETRO
     front_solder = mask_to_eda_polygons(
         front_masks.solder_mask_open,
@@ -625,7 +636,11 @@ def vectorize_artwork(
     back_silk: list[EdaPolygonPath] = []
     back_color: np.ndarray | None = None
 
-    if back_art is not None and back_masks is not None:
+    if front_masks.preset_id == CraftPresetId.CYBER_TRANSLUCENT:
+        # Align bottom copper cutout + bottom solder mask opening identically with front window!
+        back_copper = list(front_copper)
+        back_solder = list(front_solder)
+    elif back_art is not None and back_masks is not None:
         back_copper = _shapely_to_eda_polygons(
             front_art.safe_copper_polygon_mm,
             width_mm=width_mm,

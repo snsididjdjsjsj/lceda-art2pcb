@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -19,6 +21,7 @@ from lceda_art2pcb.bridge.smoke import (
     init_empty_eprj3,
 )
 from lceda_art2pcb.domain.models import (
+    CraftPresetId,
     DesignSpec,
     DrcSummary,
     PreflightReport,
@@ -36,8 +39,29 @@ LAYER_TOP_SOLDER = 5
 LAYER_BOTTOM_SOLDER = 6
 LAYER_OUTLINE = 11
 
-# Batch size per invoke call keeps embedded --code-file JS small and fast (<250 KB/batch).
-POLYGON_BATCH_SIZE = 120
+# Dynamic chunking caps: JLCEDA Pro enforces a hard 1 MiB (1,048,576 B) limit per invoke payload.
+MAX_BATCH_POLYS = 300
+MAX_BATCH_BYTES = 420_000
+
+
+def _chunk_fill_items(items: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Split serialized fills into batches guaranteed well below JLCEDA's 1 MiB invoke cap."""
+    batches: list[list[dict[str, Any]]] = []
+    curr: list[dict[str, Any]] = []
+    curr_bytes = 0
+    for item in items:
+        item_bytes = len(
+            json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
+        if curr and (len(curr) >= MAX_BATCH_POLYS or curr_bytes + item_bytes > MAX_BATCH_BYTES):
+            batches.append(curr)
+            curr = []
+            curr_bytes = 0
+        curr.append(item)
+        curr_bytes += item_bytes
+    if curr:
+        batches.append(curr)
+    return batches
 
 
 @dataclass
@@ -299,6 +323,213 @@ def _locate_epcb2_file(project_dir: Path, pcb_name: str | None) -> Path:
     )
 
 
+def _apply_craft_appearance_to_epcb2(epcb2_path: Path, spec: DesignSpec) -> None:
+    """Write preset board solder-mask color, finish, silk mode & thickness into `.epcb2`.
+
+    Ensures opening the `.eprj3` in JLCEDA Pro 2D/3D preview immediately shows Obsidian Black +
+    ENIG Gold (or White + Color Silk) instead of default blue/green solder mask.
+    """
+    is_white = spec.preset_id == CraftPresetId.WHITE_COLOR_SILK
+    board_color = "white" if is_white else "black"
+    silk_tech = "colorSilk" if is_white else "standardSilk"
+    spray_color = "gold"
+
+    # Total stackup overhead (2x copper 0.035mm + 2x soldermask 0.010mm ~= 0.09mm).
+    target_core_mm = max(0.30, spec.board.thickness_mm - 0.09)
+    target_core_mil = round(target_core_mm * MM_TO_MIL, 3)
+
+    lines = epcb2_path.read_text(encoding="utf-8").splitlines()
+    updated_lines: list[str] = []
+    changed = False
+
+    for line in lines:
+        if "||" not in line:
+            updated_lines.append(line)
+            continue
+        head_str, rest = line.split("||", 1)
+        try:
+            head = json.loads(head_str)
+        except json.JSONDecodeError:
+            updated_lines.append(line)
+            continue
+
+        rec_type = head.get("type")
+        if rec_type == "D3_ATTRIBUTE":
+            body_str, tail = rest.rsplit("|", 1) if "|" in rest else (rest, "")
+            body = json.loads(body_str)
+            body["boardColor"] = board_color
+            body["sprayColor"] = spray_color
+            body["silkTechnology"] = silk_tech
+            body["backgroundColor"] = "#000000"
+            new_body = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+            updated_lines.append(f"{head_str}||{new_body}|{tail}")
+            changed = True
+        elif rec_type == "LAYER_PHYS" and head.get("id") == '["LAYER_PHYS",361]':
+            body_str, tail = rest.rsplit("|", 1) if "|" in rest else (rest, "")
+            body = json.loads(body_str)
+            if body.get("material") == "FR4":
+                body["thickness"] = target_core_mil
+                new_body = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+                updated_lines.append(f"{head_str}||{new_body}|{tail}")
+                changed = True
+            else:
+                updated_lines.append(line)
+        else:
+            updated_lines.append(line)
+
+    if changed:
+        epcb2_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+
+
+def _extract_outline_segments_from_path(path_arr: list[Any]) -> tuple[bool, float]:
+    """Check whether a JLCEDA outline path array is closed and return (is_closed, bbox_area)."""
+    if not isinstance(path_arr, list) or len(path_arr) < 4:
+        return False, 0.0
+    head = path_arr[0]
+    if head == "R" and len(path_arr) >= 5:
+        return True, abs(float(path_arr[3]) * float(path_arr[4]))
+    if head == "CIRCLE" and len(path_arr) >= 4:
+        r = float(path_arr[3])
+        return r > 0, math.pi * r * r
+
+    # Polyline format: [x0, y0, 'L', x1, y1, x2, y2, ...]
+    if isinstance(head, (int, float)) and isinstance(path_arr[1], (int, float)):
+        pts: list[tuple[float, float]] = [(float(head), float(path_arr[1]))]
+        i = 2
+        while i < len(path_arr):
+            tok = path_arr[i]
+            if isinstance(tok, str):
+                i += 1
+                continue
+            if i + 1 < len(path_arr) and isinstance(path_arr[i + 1], (int, float)):
+                pts.append((float(tok), float(path_arr[i + 1])))
+                i += 2
+            else:
+                i += 1
+        if len(pts) < 4:
+            return False, 0.0
+        dist_end = math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1])
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        area = (max(xs) - min(xs)) * (max(ys) - min(ys))
+        return (dist_end <= 1.0 and area > 100.0), area
+    return False, 0.0
+
+
+def verify_closed_board_outline(epcb2_path: Path) -> tuple[bool, str]:
+    """Verify `.epcb2` contains at least one valid closed Layer 11 (Board Outline) loop."""
+    outline_found = 0
+    closed_loops = 0
+    open_polylines = 0
+
+    for line in epcb2_path.read_text(encoding="utf-8").splitlines():
+        if "||" not in line:
+            continue
+        head_str, rest = line.split("||", 1)
+        try:
+            head = json.loads(head_str)
+        except json.JSONDecodeError:
+            continue
+        if head.get("type") != "POLY":
+            continue
+        body_str = rest.rsplit("|", 1)[0] if "|" in rest else rest
+        try:
+            body = json.loads(body_str)
+        except json.JSONDecodeError:
+            continue
+        if body.get("layerId") != LAYER_OUTLINE:
+            continue
+
+        outline_found += 1
+        path_arr = body.get("path")
+        is_closed, _ = _extract_outline_segments_from_path(path_arr)
+        if is_closed:
+            closed_loops += 1
+        else:
+            open_polylines += 1
+
+    if outline_found == 0:
+        return False, "未检测到任何板框层 (Layer 11 Outline) 图元。"
+    if closed_loops == 0 or open_polylines > 0:
+        return (
+            False,
+            f"检测到未闭合板框线段（闭合环 {closed_loops}，未闭合段 {open_polylines}），"
+            "无法通过制板外形校验。",
+        )
+    return True, f"板框闭合校验通过（共 {closed_loops} 个闭合外形/槽孔环）。"
+
+
+def open_project_in_lceda(
+    runner: LcedaCliRunner,
+    eprj3_path: Path,
+    *,
+    pcb_uuid: str | None = None,
+    capture_screenshot_path: Path | None = None,
+) -> dict[str, Any]:
+    """Open `.eprj3` visibly in desktop JLCEDA Pro, focus PCB, zoom to fit & optionally capture."""
+    resolved = eprj3_path.resolve()
+    if resolved.is_dir():
+        cands = list(resolved.glob("*.eprj3")) or list(resolved.rglob("*.eprj3"))
+        if not cands:
+            raise FileNotFoundError(f"目录 {resolved} 下未找到 .eprj3 文件。")
+        resolved = cands[0]
+
+    sid = runner.open_session(project_path=resolved, headless=False)
+    js = (
+        WAIT_READY_HELPER_JS
+        + f"\nconst WANT_UUID = {json.dumps(pcb_uuid)};\n"
+        + f"const CAPTURE = {'true' if capture_screenshot_path is not None else 'false'};\n"
+        + r"""
+await waitUntilProjectReady(30000);
+let targetUuid = WANT_UUID;
+if (!targetUuid) {
+  const allPcbs = await eda.dmt_Pcb.getAllPcbsInfo();
+  if (Array.isArray(allPcbs) && allPcbs.length > 0) {
+    targetUuid = allPcbs[0].uuid;
+  }
+}
+if (!targetUuid) {
+  throw new Error('No PCB document found inside .eprj3');
+}
+const tabId = await eda.dmt_EditorControl.openDocument(targetUuid);
+await eda.dmt_EditorControl.waitForDocumentReady(tabId, 25000);
+try { await eda.dmt_EditorControl.zoomToAllPrimitives(tabId); } catch (e) {}
+await new Promise(res => eda.sys_Timer.setTimeoutTimer('ui_settle', 1200, res));
+
+const fills = await eda.pcb_PrimitiveFill.getAllPrimitiveId();
+const polys = await eda.pcb_PrimitivePolyline.getAllPrimitiveId();
+let imgData = null;
+if (CAPTURE) {
+  try {
+    const raw = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(tabId);
+    if (typeof raw === 'string') {
+      imgData = raw;
+    }
+  } catch (e) {}
+}
+return {
+  pcbUuid: targetUuid,
+  tabId,
+  fillCount: Array.isArray(fills) ? fills.length : 0,
+  polyCount: Array.isArray(polys) ? polys.length : 0,
+  imgData,
+};
+"""
+    )
+    env = runner.invoke(sid, code=js, timeout_ms=90000)
+    val = dict(env.value or {})
+    img_b64 = val.pop("imgData", None)
+    if img_b64 and capture_screenshot_path is not None:
+        if "," in img_b64[:60]:
+            img_b64 = img_b64.split(",", 1)[1]
+        capture_screenshot_path.parent.mkdir(parents=True, exist_ok=True)
+        capture_screenshot_path.write_bytes(base64.b64decode(img_b64))
+        val["screenshot"] = str(capture_screenshot_path.resolve())
+    val["session_id"] = sid
+    val["project_path"] = str(resolved)
+    return val
+
+
 def verify_existing_eprj3(
     runner: LcedaCliRunner,
     eprj3_path: Path,
@@ -307,12 +538,13 @@ def verify_existing_eprj3(
     pcb_name: str | None = None,
     preflight: PreflightReport | None = None,
 ) -> VerificationReport:
-    """Run static `format validate` + independent headless reopen & native `pcb_Drc` check."""
+    """Run static `format validate` + closed-outline gate + independent headless reopen DRC."""
     project_dir = eprj3_path.parent
     epcb2_file = _locate_epcb2_file(project_dir, pcb_name)
 
     val_env = runner.format_validate(epcb2_file, lenient=True)
     format_ok = bool(val_env.ok and isinstance(val_env.value, dict) and val_env.value.get("ok"))
+    outline_ok, outline_msg = verify_closed_board_outline(epcb2_file)
 
     with runner.session(project_path=eprj3_path, headless=True, destroy_on_exit=True) as sid:
         reopen_env = runner.invoke(
@@ -338,19 +570,21 @@ def verify_existing_eprj3(
     )
 
     pf = preflight or PreflightReport(passed=True)
-    overall = "PASS" if (format_ok and reopen_ok and drc_summary.passed and pf.passed) else "FAIL"
+    all_passed = format_ok and outline_ok and reopen_ok and drc_summary.passed and pf.passed
+    overall = "PASS" if all_passed else "FAIL"
 
     return VerificationReport(
         overall=overall,
         project_path=str(eprj3_path.resolve()),
         lceda_version=runner.version(),
-        format_valid=format_ok,
+        format_valid=(format_ok and outline_ok),
         reopen_verified=reopen_ok,
         drc=drc_summary,
         preflight=pf,
         artifacts={
             "eprj3": str(eprj3_path.resolve()),
             "epcb2": str(epcb2_file.resolve()),
+            "outline_check": outline_msg,
         },
     )
 
@@ -517,8 +751,7 @@ def build_native_eprj3(
         if not pcb_uuid:
             raise LcedaCliError("JLCEDA Pro 未返回有效的 pcbUuid。")
 
-        for start in range(0, len(fill_items), POLYGON_BATCH_SIZE):
-            batch = fill_items[start : start + POLYGON_BATCH_SIZE]
+        for batch in _chunk_fill_items(fill_items):
             batch_js = _build_fill_batch_js(batch)
             runner.invoke(sid, code=batch_js, timeout_ms=120000)
 
@@ -526,6 +759,11 @@ def build_native_eprj3(
         fin_val = fin_env.value or {}
         if not fin_val.get("saved"):
             raise LcedaCliError("eda.pcb_Document.save() 返回 false，工程未成功落盘。")
+
+    # Apply preset solder-mask color (black/white), ENIG gold finish & stackup thickness BEFORE
+    # running static format validate and independent headless reopen verification!
+    saved_epcb2 = _locate_epcb2_file(eprj3_path.parent, pcb_name)
+    _apply_craft_appearance_to_epcb2(saved_epcb2, spec)
 
     # Export aligned high-res PNG for `white_color_silk` preset if present.
     has_color_png = False

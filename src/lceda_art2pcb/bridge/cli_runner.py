@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -44,10 +45,13 @@ class CliEnvelope:
 
 def find_lceda_executable(explicit_path: str | Path | None = None) -> Path:
     """Locate `lceda-pro.exe` (or `lceda-pro` on POSIX)."""
-    candidates: list[Path] = []
+    if explicit_path is not None:
+        exp = Path(explicit_path)
+        if exp.is_file():
+            return exp
+        raise LcedaCliError(f"指定的嘉立创EDA客户端路径不存在：{exp}")
 
-    if explicit_path:
-        candidates.append(Path(explicit_path))
+    candidates: list[Path] = []
 
     env_path = os.environ.get("LCEDA_PRO_BIN")
     if env_path:
@@ -184,22 +188,44 @@ class LcedaCliRunner:
         *,
         headless: bool = True,
         timeout_s: float = 90.0,
+        retries: int = 3,
     ) -> str:
-        """Open a bare editor or `.eprj3` project and return its session id."""
+        """Open a bare editor or `.eprj3` project and return its session id.
+
+        Automatically retries transient `CONNECTION_CLOSED` bridge restarts that happen when
+        a preceding `--headless` session finishes tearing down right before reopen.
+        """
         args = ["open"]
         if project_path is not None:
             args.extend(["--path", str(Path(project_path).resolve())])
         if headless:
             args.append("--headless")
-        env = self.run_json(args, timeout_s=timeout_s)
-        val = env.value
-        if isinstance(val, dict):
-            sid = val.get("sessionId") or val.get("session") or val.get("id")
-            if sid is not None:
-                return str(sid)
-        if isinstance(val, (str, int)):
-            return str(val)
-        raise LcedaCliError(f"Unexpected session open response: {val}", envelope=env)
+
+        last_err: LcedaCliError | None = None
+        for attempt in range(1, max(1, retries) + 1):
+            try:
+                env = self.run_json(args, timeout_s=timeout_s)
+                val = env.value
+                if isinstance(val, dict):
+                    sid = val.get("sessionId") or val.get("session") or val.get("id")
+                    if sid is not None:
+                        return str(sid)
+                if isinstance(val, (str, int)):
+                    return str(val)
+                raise LcedaCliError(f"Unexpected session open response: {val}", envelope=env)
+            except LcedaCliError as exc:
+                last_err = exc
+                err_txt = str(exc)
+                transient = any(
+                    tok in err_txt
+                    for tok in ("CONNECTION_CLOSED", "ECONNREFUSED", "connection closed", "socket")
+                )
+                if transient and attempt < retries:
+                    time.sleep(2.0 * attempt)
+                    continue
+                raise
+        assert last_err is not None
+        raise last_err
 
     def list_sessions(self) -> CliEnvelope:
         return self.run_json(["session", "list"], raise_on_error=False)
@@ -322,3 +348,4 @@ class LcedaCliRunner:
             res = self.close_session(sid, destroy=destroy_on_exit)
             if not res.ok:
                 self.abort_session(sid)
+            time.sleep(0.8)

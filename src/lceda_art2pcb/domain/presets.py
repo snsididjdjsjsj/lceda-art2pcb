@@ -65,7 +65,7 @@ CRAFT_PRESETS: dict[CraftPresetId, CraftPreset] = {
         recommended_coupons=["每月免费打样券(0.8mm板厚)"],
         min_copper_feature_mm=0.20,
         min_silk_feature_mm=0.18,
-        phase="phase2",
+        phase="phase1",
     ),
 }
 

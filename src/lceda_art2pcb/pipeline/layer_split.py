@@ -902,10 +902,10 @@ def _split_halftone_retro(
         luma = np.clip((luma - lo) / (hi - lo), 0.0, 1.0)
     luma = np.power(luma, 1.15)
 
-    min_gap_mm = max(0.18, min_feature_mm)
-    pitch_mm = max(0.85, min_feature_mm * 4.5)
+    min_gap_mm = max(0.20, min_feature_mm)
+    pitch_mm = max(1.15, min_feature_mm * 5.8)
     max_r_mm = (pitch_mm - min_gap_mm) / 2.0
-    min_r_mm = max(0.11, min_feature_mm * 0.58)
+    min_r_mm = max(0.14, min_feature_mm * 0.65)
 
     pitch_px = pitch_mm * art.ppmm
     dy_px = pitch_px * math.sqrt(3.0) / 2.0
@@ -950,8 +950,10 @@ def _split_halftone_retro(
         silk_mask = _rasterize_polygon(frame_poly, w, h, art.ppmm)
 
     gold_guard = cv2.dilate(gold_mask, np.ones((3, 3), np.uint8))
-    white_keylines = cv2.bitwise_and(ink_lines, cv2.bitwise_not(gold_guard))
-    min_line_px = max(8, int(round((min_feature_mm * art.ppmm) ** 2 * 0.45)))
+    # Use confident `strong_ink` ONLY (prevents faint CNN dark-corner grid noise from becoming
+    # thousands of unwanted white silkscreen dots on dark-background photos!).
+    white_keylines = cv2.bitwise_and(strong_ink, cv2.bitwise_not(gold_guard))
+    min_line_px = max(24, int(round((0.32 * art.ppmm) ** 2)))
     white_keylines, _ = _remove_small_components(white_keylines, min_line_px)
     silk_mask = cv2.bitwise_or(silk_mask, white_keylines)
     silk_mask = cv2.bitwise_and(silk_mask, cv2.bitwise_not(gold_mask))
@@ -1015,6 +1017,77 @@ def _split_white_color_silk(
     )
 
 
+def _split_cyber_translucent(
+    art: PreparedArtwork,
+    safe_mask: np.ndarray,
+    min_feature_mm: float,
+) -> CraftMasks:
+    """Cyber FR-4 backlit art: dual-side copper removal + dual-side solder mask opening.
+
+    Bright artwork zones become translucent bare FR-4 windows (no copper, no solder mask) so
+    backlight shines cleanly through 0.8mm FR-4, while dark regions keep solid copper + black
+    solder mask for 100% opaque contrast.
+    """
+    total_safe = max(1, int(np.count_nonzero(safe_mask)))
+    gray = cv2.cvtColor(art.rgb, cv2.COLOR_RGB2GRAY)
+    sharp = _unsharp_gray(gray, sigma=1.0, amount=0.45)
+
+    # Brightest graphic regions become glowing translucent FR-4 windows.
+    valid_vals = sharp[safe_mask > 0]
+    thresh = float(np.percentile(valid_vals, 58)) if valid_vals.size > 0 else 145.0
+    thresh = max(115.0, min(195.0, thresh))
+    window_raw = ((sharp >= thresh) & (safe_mask > 0)).astype(np.uint8) * 255
+
+    # Protect thin copper opaque bridges (`>= min_feature_mm`) so board stays mechanically strong.
+    k_dfm = max(3, int(round(max(0.20, min_feature_mm) * art.ppmm)) | 1)
+    window_clean = cv2.morphologyEx(
+        window_raw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dfm, k_dfm))
+    )
+    window_clean = cv2.morphologyEx(
+        window_clean, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dfm, k_dfm))
+    )
+    # Keep a solid opaque copper outer frame (1.2 mm) around the board perimeter!
+    inner_poly = art.safe_copper_polygon_mm.buffer(-1.2, quad_segs=14)
+    inner_mask = (
+        _rasterize_polygon(inner_poly, art.width_px, art.height_px, art.ppmm)
+        if not inner_poly.is_empty
+        else safe_mask
+    )
+    window_clean = cv2.bitwise_and(window_clean, inner_mask)
+    min_win_px = max(12, int(round((max(0.22, min_feature_mm) * art.ppmm) ** 2)))
+    window_clean, dropped_win = _remove_small_components(window_clean, min_win_px)
+
+    # Copper covers everything EXCEPT translucent backlit windows!
+    copper_mask = cv2.bitwise_and(safe_mask, cv2.bitwise_not(window_clean))
+
+    # Crisp thin white silkscreen outer frame accents on the opaque perimeter.
+    frame_inner = art.safe_copper_polygon_mm.buffer(-0.45, quad_segs=14)
+    silk_mask = np.zeros_like(safe_mask)
+    if not frame_inner.is_empty:
+        frame_poly = art.safe_copper_polygon_mm.difference(frame_inner)
+        silk_mask = _rasterize_polygon(frame_poly, art.width_px, art.height_px, art.ppmm)
+        silk_mask = cv2.bitwise_and(silk_mask, cv2.bitwise_not(window_clean))
+
+    win_ratio = float(np.count_nonzero(window_clean)) / total_safe
+    silk_ratio = float(np.count_nonzero(silk_mask)) / total_safe
+    return CraftMasks(
+        preset_id=CraftPresetId.CYBER_TRANSLUCENT,
+        copper_mask=copper_mask,
+        solder_mask_open=window_clean,
+        silkscreen_mask=silk_mask,
+        color_silk_rgb=None,
+        dfm_stats=DfmCleanupStats(
+            min_feature_mm=min_feature_mm,
+            detected_input_style="cyber_translucent_backlit",
+            lineart_backend="direct:fr4_backlit_windows",
+            speckles_removed_gold=dropped_win,
+            gold_ratio=round(win_ratio, 4),
+            white_ratio=round(silk_ratio, 4),
+            black_ratio=round(max(0.0, 1.0 - win_ratio - silk_ratio), 4),
+        ),
+    )
+
+
 def split_craft_layers(
     art: PreparedArtwork,
     preset_id: CraftPresetId,
@@ -1031,4 +1104,6 @@ def split_craft_layers(
         return _split_halftone_retro(art, safe_mask, min_feature_mm)
     if preset_id == CraftPresetId.WHITE_COLOR_SILK:
         return _split_white_color_silk(art, safe_mask, min_feature_mm)
+    if preset_id == CraftPresetId.CYBER_TRANSLUCENT:
+        return _split_cyber_translucent(art, safe_mask, min_feature_mm)
     return _split_black_gold_enig(art, safe_mask, min_feature_mm)

@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw
 
 from lceda_art2pcb.bridge.project_builder import (
     LAYER_TOP_SOLDER,
+    MAX_BATCH_BYTES,
+    _chunk_fill_items,
     _generate_order_card_md,
     _serialize_fill_item,
 )
@@ -78,3 +80,18 @@ def test_generate_order_card_contains_required_beginner_fields(tmp_path: Path) -
     assert "COUPON_SIZE" in md
     # Ensure json serialization of report stays clean
     assert json.loads(report.model_dump_json())["overall"] == "PASS"
+
+
+def test_chunk_fill_items_respects_byte_budget() -> None:
+    # Build synthetic fills whose serialized size exceeds MAX_BATCH_BYTES in aggregate.
+    big_ring = [(float(i), -float(i % 10)) for i in range(600)]
+    items = [
+        {"layer": LAYER_TOP_SOLDER, "complex": False, "path": [0, 0, "L", *sum(big_ring, ())]}
+        for _ in range(120)
+    ]
+    batches = _chunk_fill_items(items)
+    assert len(batches) > 1
+    assert sum(len(b) for b in batches) == len(items)
+    for b in batches:
+        encoded_size = len(json.dumps(b, separators=(",", ":")).encode("utf-8"))
+        assert encoded_size <= MAX_BATCH_BYTES + 20_000

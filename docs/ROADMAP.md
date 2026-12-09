@@ -34,7 +34,7 @@
   - 100×100mm 免费券红线体检与自动修复、基于 `distanceTransform` 的真实毫米级线宽/碎斑自检、自动生成小白 `README_下单核对卡.md`。
 - [x] 实现 `pipeline/preview.py` & `bridge/project_builder.py` & `orchestrator.py`：
   - 4K 超采样物理预览、`art2pcb build / modify / verify` 原生 `.eprj3` 写入、静态 `format validate` 与独立重开 `DRC=0` 闭环。
-- [ ] 实现 `mcp/`（`FastMCP` Server）+ 5 组官方验收用例 + 多模型实测记录。
+- [x] 实现 `mcp/`（`MCPServer` / FastMCP 标准服务，暴露 9 个工具）+ `art2pcb open` + `cyber_translucent` 透光工艺 + 5+1 组官方可复现验收用例脚本。
 
 **Phase 1 验收标准（DoD）**：
 - 拿 3 张不同风格的真实图片（二次元立绘、普通照片、极简 Logo）一键跑通，均生成 `OVERALL=PASS` 的 `.eprj3` 工程、预览图和下单核对卡；
