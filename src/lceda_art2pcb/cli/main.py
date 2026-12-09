@@ -16,6 +16,7 @@ from lceda_art2pcb.bridge.smoke import run_headless_smoke_test
 from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId, DesignSpec
 from lceda_art2pcb.domain.presets import list_presets
 from lceda_art2pcb.pipeline import (
+    analyze_image_complexity,
     audit_artwork_quality,
     prepare_artwork,
     render_physical_preview,
@@ -23,6 +24,7 @@ from lceda_art2pcb.pipeline import (
     vectorize_artwork,
 )
 from lceda_art2pcb.rules.coupon_rules import auto_fix_spec, evaluate_preflight
+from lceda_art2pcb.stylize import build_pcb_stylize_prompt, get_stylizer_provider
 
 app = typer.Typer(
     name="art2pcb",
@@ -198,6 +200,50 @@ def smoke_test(
         raise typer.Exit(code=1)
 
 
+@app.command("stylize")
+def stylize(
+    image: Annotated[Path, typer.Option("--image", help="待风格化的原始输入图片路径")],
+    out_image: Annotated[Path, typer.Option("--out", help="目标风格化输出路径")] = Path(
+        "work/stylized/01_stylized.png"
+    ),
+    preset: Annotated[
+        CraftPresetId, typer.Option("--preset", help="目标 PCB 工艺预设")
+    ] = CraftPresetId.BLACK_GOLD_ENIG,
+    provider: Annotated[
+        str, typer.Option("--provider", help="风格化后端 (host_agent / gemini / comfyui)")
+    ] = "host_agent",
+    width_mm: Annotated[float, typer.Option("--width", help="板宽 (mm)")] = 100.0,
+    height_mm: Annotated[float, typer.Option("--height", help="板高 (mm)")] = 56.0,
+    side: Annotated[str, typer.Option("--side", help="板面 (front / back)")] = "front",
+    extra: Annotated[str | None, typer.Option("--extra", help="额外画面要求")] = None,
+) -> None:
+    """面向繁碎原图执行 AI 三色版画减法重绘（或导出宿主 Agent 生图任务包）。"""
+    brief = build_pcb_stylize_prompt(
+        preset,
+        board_width_mm=width_mm,
+        board_height_mm=height_mm,
+        side=side,
+        extra_instructions=extra,
+    )
+    backend = get_stylizer_provider(provider)
+    res = backend.stylize(image, brief, out_image)
+    console.print(
+        json.dumps(
+            {
+                "provider": res.provider,
+                "status": res.status,
+                "output_image": str(res.output_image) if res.output_image else None,
+                "prompt_file": str(res.prompt_file) if res.prompt_file else None,
+                "message": res.message,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    if res.status == "failed":
+        raise typer.Exit(code=1)
+
+
 @app.command("preview")
 def preview(
     front: Annotated[Path, typer.Option("--front", help="正面输入图片路径 (PNG/JPG)")],
@@ -260,14 +306,21 @@ def preview(
         raise typer.Exit(code=2)
 
     front_art = prepare_artwork(front, spec.board)
+    front_complexity = analyze_image_complexity(
+        front_art.rgb, front_art.board_mask, spec.preset_id
+    )
     front_masks = split_craft_layers(
         front_art, spec.preset_id, min_feature_mm=spec.min_feature_mm
     )
 
     back_art = None
     back_masks = None
+    back_complexity = None
     if back is not None:
         back_art = prepare_artwork(back, spec.board)
+        back_complexity = analyze_image_complexity(
+            back_art.rgb, back_art.board_mask, spec.preset_id
+        )
         back_masks = split_craft_layers(
             back_art, spec.preset_id, min_feature_mm=spec.min_feature_mm
         )
@@ -292,6 +345,8 @@ def preview(
         "spec": spec.model_dump(mode="json"),
         "preflight": preflight_report.model_dump(mode="json"),
         "cutout_backend": front_art.cutout_backend,
+        "complexity_front": front_complexity.__dict__,
+        "complexity_back": back_complexity.__dict__ if back_complexity is not None else None,
         "geometry": geom.summary(),
         "dfm_front": front_masks.dfm_stats.__dict__,
         "dfm_back": back_masks.dfm_stats.__dict__ if back_masks is not None else None,
@@ -309,7 +364,7 @@ def preview(
     table.add_column("值", style="green")
     g = geom.summary()
     table.add_row(
-        "工艺预设",
+        "工艺预设 / 输入识别",
         f"{spec.preset_id.value} ({front_masks.dfm_stats.detected_input_style})",
     )
     table.add_row("最终尺寸", f"{g['width_mm']} × {g['height_mm']} mm")
@@ -319,13 +374,27 @@ def preview(
         f"{audit.black_ratio:.1%} / {audit.gold_ratio:.1%} / {audit.white_ratio:.1%}",
     )
     table.add_row(
-        "图像质量自检",
+        "正面物理自检",
         f"{'PASS' if audit.passed else 'FAIL'} | 评分 {audit.score}/100 | "
-        f"边缘保留 {audit.edge_preservation:.1%}",
+        f"边缘 {audit.edge_preservation:.1%} | 过细黑线 {audit.thin_black_ratio:.1%} | "
+        f"碎斑 {audit.speckle_density_per_cm2:.1f}/cm²",
     )
+    if back_audit is not None:
+        table.add_row(
+            "背面物理自检",
+            f"{'PASS' if back_audit.passed else 'FAIL'} | 评分 {back_audit.score}/100 | "
+            f"边缘 {back_audit.edge_preservation:.1%} | "
+            f"过细黑线 {back_audit.thin_black_ratio:.1%} | "
+            f"碎斑 {back_audit.speckle_density_per_cm2:.1f}/cm²",
+        )
     table.add_row(
         "沉金开窗 / 丝印多边形",
-        f"{g['front_solder_open_polys']} / {g['front_silk_polys']}",
+        f"{g['front_solder_open_polys']} / {g['front_silk_polys']}"
+        + (
+            f"  (背: {g['back_solder_open_polys']} / {g['back_silk_polys']})"
+            if back_audit is not None
+            else ""
+        ),
     )
     table.add_row("总顶点数", str(g["total_vertices"]))
     table.add_row("正面预览图", str(previews["front"].resolve()))
@@ -333,10 +402,25 @@ def preview(
         table.add_row("背面预览图", str(previews["back"].resolve()))
     table.add_row("结构化报告", str(summary_path.resolve()))
     console.print(table)
+    if front_complexity.recommend_ai_stylize:
+        console.print(
+            f"[bold yellow]智能工艺建议（正面）：[/bold yellow]"
+            f"{front_complexity.recommended_action}"
+        )
+    if back_complexity is not None and back_complexity.recommend_ai_stylize:
+        console.print(
+            f"[bold yellow]智能工艺建议（背面）：[/bold yellow]"
+            f"{back_complexity.recommended_action}"
+        )
     for w_msg in audit.warnings:
-        console.print(f"[yellow]质量提示：[/yellow]{w_msg}")
+        console.print(f"[yellow]质量提示（正面）：[/yellow]{w_msg}")
     for f_msg in audit.failures:
-        console.print(f"[red]质量未达标：[/red]{f_msg}")
+        console.print(f"[red]质量未达标（正面）：[/red]{f_msg}")
+    if back_audit is not None:
+        for w_msg in back_audit.warnings:
+            console.print(f"[yellow]质量提示（背面）：[/yellow]{w_msg}")
+        for f_msg in back_audit.failures:
+            console.print(f"[red]质量未达标（背面）：[/red]{f_msg}")
 
 
 if __name__ == "__main__":

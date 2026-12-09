@@ -15,7 +15,8 @@
 
 | 能力域 | 选用开源项目 / 库 | 协议 | 用途 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **神经线稿与版画提取** | `dghs-imgutils`（2×2 切片全分辨率 ControlNet `lineart_anime` ONNX）+ `scikit-image`（滞后阈值） | MIT / BSD | 全分辨率无缩图提取发丝、睫毛与星形发饰细节，配合非锐化脊线增强，零粗化糊边 | 已集成 |
+| **AI 三色版画减法重绘（可插拔）** | `art2pcb stylize`（支持宿主 Agent Nano Banana 3 / Gemini Image API / ComfyUI Novel Studio） | MIT / API | 针对繁碎彩色原图，按 10cm PCB 物理线宽红线做语义减法，输出干净的纯黑/纯白/克制纯金三色版画主稿 | 已集成 |
+| **神经线稿与版画提取（离线兜底）** | `dghs-imgutils`（2×2 切片全分辨率 ControlNet `lineart_anime` ONNX）+ `scikit-image`（滞后阈值） | MIT / BSD | 无外部生图 API 时的本地高精离线方案，配合非锐化脊线增强与防衣物误镀金保护 | 已集成 |
 | **语义前景/背景分离与抠图** | `rembg`（`isnet-anime` ONNX） | MIT | ① 异形钥匙扣一键精准抠图；② 黑金沉金工艺中保护角色发丝与面部不被误镀金 | 已集成 |
 | **图像预处理、阴影分块与半调** | `opencv-python-headless`（高分辨率保边双边滤波 / CLAHE）/ `Pillow` / `numpy` | Apache / MIT / BSD | 贴合线稿的锐利赛璐珞黑块阴影、去外发光暗底高清字样、六边形沉金半调网点与 DFM 净尘 | 已集成 |
 | **高精度三次贝塞尔矢量化** | `vtracer`（Rust `visioncortex` 三次贝塞尔样条内核）+ `Shapely` + `pyclipper` | MIT / BSD-3 | 光栅直出平滑三次贝塞尔曲线并按亚 10 微米弦误差自适应采样，4K 2× 超采样预览零锯齿零断线 | 已集成 |

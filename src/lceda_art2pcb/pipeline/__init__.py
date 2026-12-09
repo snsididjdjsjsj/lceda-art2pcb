@@ -3,7 +3,12 @@
 from .layer_split import CraftMasks, DfmCleanupStats, split_craft_layers
 from .preprocess import PreparedArtwork, prepare_artwork
 from .preview import render_physical_preview
-from .quality_audit import QualityAuditReport, audit_artwork_quality
+from .quality_audit import (
+    InputComplexityReport,
+    QualityAuditReport,
+    analyze_image_complexity,
+    audit_artwork_quality,
+)
 from .vectorize import BoardVectorGeometry, EdaPolygonPath, vectorize_artwork
 
 __all__ = [
@@ -11,8 +16,10 @@ __all__ = [
     "CraftMasks",
     "DfmCleanupStats",
     "EdaPolygonPath",
+    "InputComplexityReport",
     "PreparedArtwork",
     "QualityAuditReport",
+    "analyze_image_complexity",
     "audit_artwork_quality",
     "prepare_artwork",
     "render_physical_preview",

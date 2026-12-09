@@ -10,6 +10,7 @@ from shapely.geometry import Polygon
 
 from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId
 from lceda_art2pcb.pipeline import (
+    analyze_image_complexity,
     audit_artwork_quality,
     prepare_artwork,
     render_physical_preview,
@@ -17,6 +18,7 @@ from lceda_art2pcb.pipeline import (
     vectorize_artwork,
 )
 from lceda_art2pcb.pipeline.vectorize import mask_to_eda_polygons
+from lceda_art2pcb.stylize import build_pcb_stylize_prompt, get_stylizer_provider
 
 
 def _create_synthetic_artwork(path: Path, *, with_noise: bool = False) -> Path:
@@ -155,3 +157,48 @@ def test_nested_island_inside_hole_is_preserved() -> None:
     assert len(polys) == 2
     assert len(polys[0].holes_mil) == 1
     assert len(polys[1].holes_mil) == 0
+
+
+def test_tritone_ai_woodcut_zero_loss_separation(tmp_path: Path) -> None:
+    """Verify 3-color (Black/White/Gold) AI woodcut masters route to zero-loss Lab separation."""
+    img = Image.new("RGB", (1000, 560), (251, 249, 244))
+    draw = ImageDraw.Draw(img)
+    # Bold black woodcut silhouette + clean flat metallic gold emblem & banner
+    draw.rectangle((40, 40, 960, 520), outline=(8, 8, 10), width=16)
+    draw.ellipse((140, 120, 440, 440), fill=(10, 10, 12))
+    draw.ellipse((210, 190, 370, 370), fill=(201, 154, 46))
+    draw.rectangle((560, 160, 860, 360), fill=(201, 154, 46), outline=(10, 10, 12), width=12)
+    src = tmp_path / "tritone.png"
+    img.save(src)
+
+    board = BoardConfig(width_mm=100.0, height_mm=56.0, corner_radius_mm=1.5)
+    art = prepare_artwork(src, board, ppmm=16.0)
+    comp = analyze_image_complexity(art.rgb, art.board_mask, CraftPresetId.BLACK_GOLD_ENIG)
+    assert comp.input_kind == "tritone_pcb_master"
+    assert not comp.recommend_ai_stylize
+
+    masks = split_craft_layers(art, CraftPresetId.BLACK_GOLD_ENIG, min_feature_mm=0.18)
+    assert masks.dfm_stats.detected_input_style == "tritone_pcb_master"
+    assert 0.10 < masks.dfm_stats.gold_ratio < 0.35
+    geom = vectorize_artwork(art, masks)
+    audit = audit_artwork_quality(art, masks, geom)
+    assert audit.passed
+    assert audit.score >= 92.0
+    assert audit.thin_black_ratio < 0.15
+
+
+def test_stylize_prompt_and_host_agent_handoff(tmp_path: Path) -> None:
+    src = _create_synthetic_artwork(tmp_path / "busy.png")
+    brief = build_pcb_stylize_prompt(
+        CraftPresetId.BLACK_GOLD_ENIG,
+        board_width_mm=100.0,
+        board_height_mm=56.0,
+        side="front",
+    )
+    assert "3-COLOR" in brief.prompt
+    assert "100 x 56 mm" in brief.prompt
+
+    provider = get_stylizer_provider("host_agent")
+    res = provider.stylize(src, brief, tmp_path / "out" / "01_front.png")
+    assert res.status == "handoff_required"
+    assert res.prompt_file is not None and res.prompt_file.is_file()

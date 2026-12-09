@@ -1,12 +1,13 @@
-"""v5 4K-precision PCB art layer splitting.
+"""v6 Physical-DFM PCB art layer splitting with native 3-tone AI woodcut zero-loss support.
 
-Combines proven open-source CV/AI building blocks with zero-bloat precision:
-- Tiled full-resolution ControlNet `lineart_anime` ONNX (`dghs-imgutils`) + unsharp ridge
-  sharpening + `scikit-image` hysteresis thresholding (NO downscale blur, NO 7x7 bloat);
-- `rembg` (`isnet-anime` ONNX) for semantic foreground/background separation;
-- High-resolution edge-snapped cel cast-shadow extraction (NO low-res Gaussian mud);
-- Glow-free two-pass dark-field typography extraction (`TANGO`, `Remielle Dan`, `绝·区·零`);
-- 1:1 Unsharp-guided woodcut mode for already-engraved or AI-stylized B&W woodcut inputs.
+Supports 3 automatic input modes for `black_gold_enig`:
+1. `tritone_pcb_master`: Already-stylized 3-color (Black / White / ENIG Gold) artwork from
+   AI stylizers (e.g. Google Nano Banana 3 / Gemini Image / ComfyUI) or vector editors ->
+   100% zero-loss Lab-prototype separation + physical PCB DFM hygiene;
+2. `monochrome_woodcut`: High-contrast 2-color B&W woodcut/engraving -> 1:1 unsharp Otsu +
+   enclosed dark-field gold accents;
+3. `color_illustration`: Offline pure-CV fallback (tiled full-res `lineart_anime` ONNX +
+   clutter-filtered cel shadows + strict no-clothing-gold guard).
 """
 
 from __future__ import annotations
@@ -100,11 +101,7 @@ def _xdog_fallback_ink(rgb: np.ndarray, ppmm: float) -> tuple[np.ndarray, np.nda
 
 
 def _infer_lineart_anime_tiled(rgb: np.ndarray) -> np.ndarray:
-    """Run ControlNet `lineart_anime` ONNX at full native resolution via 2x2 overlapping tiles.
-
-    Avoids the blur caused by downscaling 3K+ canvases to 1536px before inference, while using
-    smooth linear feathering across tile overlaps so zero seam artifacts ever appear.
-    """
+    """Run ControlNet `lineart_anime` ONNX at full native resolution via 2x2 overlapping tiles."""
     from imgutils.edge import edge_image_with_lineart_anime
 
     h, w = rgb.shape[:2]
@@ -114,7 +111,6 @@ def _infer_lineart_anime_tiled(rgb: np.ndarray) -> np.ndarray:
         )
         return np.asarray(line_pil.convert("L"), dtype=np.uint8)
 
-    # Cap working inference size at ~3000px max side (~8s on CPU, 100% crisp eyelashes & hair!).
     max_work = 3000
     scale = min(1.0, max_work / max(h, w))
     if scale < 1.0:
@@ -172,29 +168,20 @@ def _extract_neural_lineart(
     rgb: np.ndarray,
     ppmm: float,
 ) -> tuple[np.ndarray, np.ndarray, str]:
-    """Run full-resolution tiled `lineart_anime` + ridge sharpening + hysteresis (ZERO bloat).
-
-    Returns (razor_crisp_ink_0_255, strong_structural_ink_0_255, backend_name).
-    """
+    """Run full-resolution tiled `lineart_anime` + ridge sharpening + hysteresis."""
     try:
         line_gray = _infer_lineart_anime_tiled(rgb)
         ink = (255 - line_gray).astype(np.float32)
 
-        # Unsharp ridge sharpening keeps fine eyelashes, pupils, star tips, and hair ends sharp!
         blur = cv2.GaussianBlur(ink, (0, 0), sigmaX=1.1, sigmaY=1.1)
         sharp_ink = np.clip(ink * 1.55 - blur * 0.55, 0.0, 255.0)
 
-        # Hysteresis thresholding: recovers every fine continuous stroke without bloating!
-        crisp_ink = apply_hysteresis_threshold(sharp_ink, 26.0, 74.0).astype(np.uint8) * 255
-
-        # Subtle surgical 1px reinforcement ONLY on deepest primary structural contours (>= 148).
-        # Never use wide 7x7 dilation which melts eyes, eyelashes, and star hairpins!
-        strong_core = (sharp_ink >= 148.0).astype(np.uint8) * 255
+        crisp_ink = apply_hysteresis_threshold(sharp_ink, 28.0, 76.0).astype(np.uint8) * 255
+        strong_core = (sharp_ink >= 145.0).astype(np.uint8) * 255
         k_cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
         strong_clean = cv2.dilate(strong_core, k_cross)
 
         combined = cv2.bitwise_or(crisp_ink, strong_clean)
-        # Close only 1px hairline micro-gaps cleanly.
         combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, k_cross)
         return combined, strong_clean, "neural:lineart_anime_tiled"
     except Exception:
@@ -203,7 +190,7 @@ def _extract_neural_lineart(
 
 
 def _detect_monochrome_woodcut(rgb: np.ndarray, safe_mask: np.ndarray) -> bool:
-    """Detect whether the input is already a high-contrast B&W woodcut/engraving."""
+    """Detect whether the input is already a high-contrast 2-color B&W woodcut/engraving."""
     hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
     valid = safe_mask > 0
     if not np.any(valid):
@@ -214,21 +201,175 @@ def _detect_monochrome_woodcut(rgb: np.ndarray, safe_mask: np.ndarray) -> bool:
     return mean_sat < 18.0 and mid_ratio < 0.16
 
 
+def _detect_tritone_pcb_art(rgb: np.ndarray, safe_mask: np.ndarray) -> bool:
+    """Detect whether input is an already-stylized 3-tone (Black / White / Gold) PCB master.
+
+    This handles outputs from AI PCB stylizers (Nano Banana 3, Gemini, Flux, ComfyUI) or
+    artist-prepared 3-color vector artwork directly with zero-loss separation.
+    """
+    valid = safe_mask > 0
+    if not np.any(valid):
+        return False
+
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    h = hsv[:, :, 0][valid]
+    s = hsv[:, :, 1][valid]
+    v = hsv[:, :, 2][valid]
+
+    is_black = (v <= 75) | ((s <= 48) & (v <= 115))
+    is_white = (s <= 45) & (v >= 185)
+    # Warm metallic gold/amber/ochre hue range in OpenCV HSV (0..179): 10..36
+    is_gold = (h >= 10) & (h <= 36) & (s >= 42) & (v >= 80)
+    # Vivid non-gold chromatic colors (pink/blue/purple/green/red) indicate a full-color image.
+    is_non_gold_color = (s >= 55) & (v >= 72) & ~((h >= 8) & (h <= 38))
+
+    gold_ratio = float(np.mean(is_gold))
+    non_gold_ratio = float(np.mean(is_non_gold_color))
+    tritone_coverage = float(np.mean(is_black | is_white | is_gold))
+
+    return gold_ratio >= 0.008 and non_gold_ratio < 0.020 and tritone_coverage >= 0.86
+
+
+def _split_tritone_black_gold_enig(
+    art: PreparedArtwork,
+    safe_mask: np.ndarray,
+    min_feature_mm: float,
+) -> CraftMasks:
+    """Zero-loss perceptual Lab separation for 3-tone (Black / White / Gold) PCB woodcut masters."""
+    total_safe = max(1, int(np.count_nonzero(safe_mask)))
+    valid = safe_mask > 0
+
+    # Light edge-preserving unsharp on luminance keeps AI anti-aliased contours razor-crisp.
+    lab_raw = cv2.cvtColor(art.rgb, cv2.COLOR_RGB2LAB)
+    l_sharp = _unsharp_gray(lab_raw[:, :, 0], sigma=0.85, amount=0.35).astype(np.float32)
+    a_chan = lab_raw[:, :, 1].astype(np.float32)
+    b_chan = lab_raw[:, :, 2].astype(np.float32)
+
+    hsv = cv2.cvtColor(art.rgb, cv2.COLOR_RGB2HSV)
+    h_chan = hsv[:, :, 0]
+    s_chan = hsv[:, :, 1]
+    v_chan = hsv[:, :, 2]
+
+    # Estimate actual adaptive Lab prototypes for Black, White, and Gold from this image!
+    gold_seed = valid & (h_chan >= 10) & (h_chan <= 36) & (s_chan >= 55) & (v_chan >= 90)
+    black_seed = valid & (l_sharp <= 55.0)
+    white_seed = valid & (l_sharp >= 215.0) & (s_chan <= 35)
+
+    p_black = (
+        np.array(
+            [
+                float(np.median(l_sharp[black_seed])),
+                float(np.median(a_chan[black_seed])),
+                float(np.median(b_chan[black_seed])),
+            ],
+            dtype=np.float32,
+        )
+        if int(np.count_nonzero(black_seed)) >= 100
+        else np.array([10.0, 128.0, 128.0], dtype=np.float32)
+    )
+    p_white = (
+        np.array(
+            [
+                float(np.median(l_sharp[white_seed])),
+                float(np.median(a_chan[white_seed])),
+                float(np.median(b_chan[white_seed])),
+            ],
+            dtype=np.float32,
+        )
+        if int(np.count_nonzero(white_seed)) >= 100
+        else np.array([250.0, 128.0, 128.0], dtype=np.float32)
+    )
+    p_gold = (
+        np.array(
+            [
+                float(np.median(l_sharp[gold_seed])),
+                float(np.median(a_chan[gold_seed])),
+                float(np.median(b_chan[gold_seed])),
+            ],
+            dtype=np.float32,
+        )
+        if int(np.count_nonzero(gold_seed)) >= 100
+        else np.array([175.0, 136.0, 185.0], dtype=np.float32)
+    )
+
+    # Nearest-prototype Lab classification cleanly resolves anti-aliased border pixels without
+    # creating gray halos or jagged step artifacts!
+    d_black = (
+        (l_sharp - p_black[0]) ** 2
+        + (a_chan - p_black[1]) ** 2
+        + (b_chan - p_black[2]) ** 2
+    )
+    d_white = (
+        (l_sharp - p_white[0]) ** 2
+        + (a_chan - p_white[1]) ** 2
+        + (b_chan - p_white[2]) ** 2
+    )
+    # Weight chromatic distance (b*) slightly higher for gold so dark-gold anti-aliased edge
+    # pixels next to black outlines stay clean rather than turning into gold fringes.
+    d_gold = (
+        (l_sharp - p_gold[0]) ** 2
+        + 1.3 * (a_chan - p_gold[1]) ** 2
+        + 1.3 * (b_chan - p_gold[2]) ** 2
+    )
+
+    # Guard gold pixels so neutral gray transition pixels between black and white never flip gold!
+    gold_allowed = (b_chan >= 142.0) & (s_chan >= 42) & (h_chan >= 8) & (h_chan <= 38)
+    d_gold_guarded = np.where(gold_allowed, d_gold, 1e12)
+
+    is_gold = valid & (d_gold_guarded < d_black) & (d_gold_guarded < d_white)
+    is_black = valid & ~is_gold & (d_black <= d_white)
+    is_white = valid & ~is_gold & ~is_black
+
+    gold_raw = is_gold.astype(np.uint8) * 255
+    black_raw = is_black.astype(np.uint8) * 255
+    white_raw = is_white.astype(np.uint8) * 255
+
+    # Physical PCB DFM dust filter: strip microscopic unprintable confetti (< 0.11mm²).
+    min_dust = max(4, int(round((min_feature_mm * art.ppmm) ** 2 * 0.25)))
+    gold_clean, gold_removed = _remove_small_components(gold_raw, min_dust)
+    black_clean, ink_removed = _remove_small_components(black_raw, min_dust)
+
+    # Enforce zero silk-over-gold overlap strictly.
+    silk_raw = cv2.bitwise_and(
+        safe_mask, cv2.bitwise_not(cv2.bitwise_or(black_clean, gold_clean))
+    )
+    silk_over_gold = int(np.count_nonzero(cv2.bitwise_and(white_raw, gold_clean)))
+    silk_final, silk_removed = _remove_small_components(silk_raw, min_dust)
+
+    return CraftMasks(
+        preset_id=CraftPresetId.BLACK_GOLD_ENIG,
+        copper_mask=safe_mask.copy(),
+        solder_mask_open=gold_clean,
+        silkscreen_mask=silk_final,
+        color_silk_rgb=None,
+        dfm_stats=DfmCleanupStats(
+            min_feature_mm=min_feature_mm,
+            detected_input_style="tritone_pcb_master",
+            lineart_backend="direct:tritone_lab_zero_loss",
+            speckles_removed_gold=gold_removed,
+            speckles_removed_silk=silk_removed,
+            speckles_removed_ink=ink_removed,
+            silk_over_gold_removed_px=silk_over_gold,
+            black_ratio=round(float(np.count_nonzero(black_clean)) / total_safe, 4),
+            gold_ratio=round(float(np.count_nonzero(gold_clean)) / total_safe, 4),
+            white_ratio=round(float(np.count_nonzero(silk_final)) / total_safe, 4),
+        ),
+    )
+
+
 def _extract_cel_cast_shadows(
     rgb: np.ndarray,
     subject_mask: np.ndarray,
     deep_dark: np.ndarray,
-    neural_ink: np.ndarray,
     safe_mask: np.ndarray,
     ppmm: float,
 ) -> np.ndarray:
-    """Extract razor-sharp edge-snapped comic cast-shadow planes (NO low-res Gaussian mud)."""
+    """Extract clean comic cast-shadow planes while rejecting Dalmatian/lace speckled noise."""
     h, w = safe_mask.shape
     subj_valid = (subject_mask > 0) & (safe_mask > 0) & (deep_dark == 0)
     if int(np.count_nonzero(subj_valid)) < 400:
         return np.zeros_like(safe_mask)
 
-    # Edge-preserving bilateral smoothing at high resolution (~1800px) preserves razor cel edges!
     max_side = 1800
     scale = min(1.0, max_side / max(h, w))
     if scale < 1.0:
@@ -242,7 +383,6 @@ def _extract_cel_cast_shadows(
 
     l_cel = cv2.cvtColor(cel_rgb, cv2.COLOR_RGB2LAB)[:, :, 0].astype(np.float32)
 
-    # Broad local lit reference captures genuine cast shadows under hair, wings, and clothes.
     sigma_ref = max(28.0, max(h, w) * 0.055)
     l_ref = cv2.GaussianBlur(l_cel, (0, 0), sigmaX=sigma_ref, sigmaY=sigma_ref)
     shadow_drop = l_ref - l_cel
@@ -253,57 +393,65 @@ def _extract_cel_cast_shadows(
     if (p75_l - p20_l) < 28.0:
         return np.zeros_like(safe_mask)
 
-    # Sharp cel cast-shadow planes + tiny dark eye pupil/iris anchors (`l_cel <= 62`).
     cand = (
         subj_valid
         & (
-            ((l_cel <= min(164.0, p75_l - 38.0)) & (shadow_drop >= 32.0))
-            | ((l_cel <= min(144.0, p75_l - 52.0)) & (shadow_drop >= 20.0))
+            ((l_cel <= min(160.0, p75_l - 40.0)) & (shadow_drop >= 34.0))
+            | ((l_cel <= min(140.0, p75_l - 54.0)) & (shadow_drop >= 22.0))
         )
     ).astype(np.uint8) * 255
 
-    # Clean micro-specks WITHOUT GaussianBlur so shadow corners remain pointed & snap to ink lines!
-    k_small = max(3, int(round(0.14 * ppmm)) | 1)
+    k_small = max(3, int(round(0.18 * ppmm)) | 1)
     cand = cv2.morphologyEx(
         cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_small, k_small))
     )
     cand = cv2.morphologyEx(
         cand, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_small, k_small))
     )
-    # Clamp slightly across ink barriers so shadows respect character linework cleanly.
-    _ = neural_ink
     cand = cv2.bitwise_and(cand, safe_mask)
 
-    subj_px = max(1, int(np.count_nonzero(subj_valid)))
-    if int(np.count_nonzero(cand)) / subj_px > 0.25:
-        cand = (
-            subj_valid & (l_cel <= min(140.0, p75_l - 52.0)) & (shadow_drop >= 36.0)
-        ).astype(np.uint8) * 255
-        cand = cv2.morphologyEx(
-            cand, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_small, k_small))
-        )
-        cand = cv2.bitwise_and(cand, safe_mask)
+    # Reject Dalmatian/lace speckled components (high hole count + low solidity)!
+    num_l, labels, stats, _ = cv2.connectedComponentsWithStats(cand, connectivity=8)
+    clean_shadows = np.zeros_like(cand)
+    min_block = max(40, int(round((0.55 * ppmm) ** 2)))
+    for lid in range(1, num_l):
+        area = int(stats[lid, cv2.CC_STAT_AREA])
+        if area < min_block:
+            continue
+        x, y, bw, bh, _ = stats[lid]
+        roi = (labels[y : y + bh, x : x + bw] == lid).astype(np.uint8) * 255
+        cnts, hier = cv2.findContours(roi, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        hole_count = sum(1 for h_row in (hier[0] if hier is not None else []) if h_row[3] != -1)
+        if hole_count >= 5 and (area / max(1, bw * bh)) < 0.55:
+            continue
+        clean_shadows[y : y + bh, x : x + bw][roi > 0] = 255
 
-    min_block = max(30, int(round((0.45 * ppmm) ** 2)))
-    cand, _ = _remove_small_components(cand, min_block)
-    return cand
+    subj_px = max(1, int(np.count_nonzero(subj_valid)))
+    if int(np.count_nonzero(clean_shadows)) / subj_px > 0.25:
+        clean_shadows = (
+            subj_valid & (l_cel <= min(138.0, p75_l - 54.0)) & (shadow_drop >= 38.0)
+        ).astype(np.uint8) * 255
+        clean_shadows = cv2.morphologyEx(
+            clean_shadows,
+            cv2.MORPH_OPEN,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_small, k_small)),
+        )
+        clean_shadows = cv2.bitwise_and(clean_shadows, safe_mask)
+
+    return clean_shadows
 
 
 def _extract_dark_field_typography(
     rgb: np.ndarray,
     deep_dark: np.ndarray,
     strong_ink: np.ndarray,
+    subject_mask: np.ndarray,
     safe_mask: np.ndarray,
     *,
     min_feature_mm: float,
     ppmm: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Preserve laser-cut bright typography & emblems inside solid dark fields.
-
-    Uses unsharp-sharpened luminance + adaptive glow rejection so glowing display titles (`TANGO`)
-    slice cleanly at their crisp white font core while subtle small glyphs (`Remielle Dan`,
-    `绝·区·零`) retain 100% razor-sharp thin strokes.
-    """
+    """Preserve crisp bright typography inside graphic dark backdrops (NEVER inside clothing!)."""
     h, w = safe_mask.shape
     total_safe = max(1, int(np.count_nonzero(safe_mask)))
     raw_gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -336,7 +484,9 @@ def _extract_dark_field_typography(
     dark_field_gold = np.zeros_like(safe_mask)
     dark_field_white = np.zeros_like(safe_mask)
 
-    min_glyph_area = max(3, int(round((min_feature_mm * ppmm) ** 2 * 0.14)))
+    # Physical DFM floor: ignore unprintable microscopic copyright dust (< 0.25mm height!).
+    min_glyph_area = max(8, int(round((min_feature_mm * ppmm) ** 2 * 0.45)))
+    min_glyph_dim_px = max(4, int(round(0.32 * ppmm)))
     max_cavity_area = int(total_safe * 0.085)
 
     def _scan_barrier(
@@ -355,10 +505,19 @@ def _extract_dark_field_typography(
             if not (min_area <= area <= max_cavity_area):
                 continue
             x, y, bw, bh, _ = c_stats[cid]
+            if max(bw, bh) < min_glyph_dim_px:
+                continue
             if x <= 2 or y <= 2 or (x + bw) >= w - 2 or (y + bh) >= h - 2:
                 continue
 
             comp_roi = (c_labels[y : y + bh, x : x + bw] == cid).astype(np.uint8) * 255
+            # Reject skin/lace gaps sitting heavily inside the character's dark clothing!
+            subj_overlap = float(
+                np.count_nonzero(cv2.bitwise_and(comp_roi, subject_mask[y : y + bh, x : x + bw]))
+            ) / max(1, area)
+            if subj_overlap > 0.72:
+                continue
+
             border = cv2.subtract(cv2.dilate(comp_roi, np.ones((3, 3), np.uint8)), comp_roi)
             bpx = int(np.count_nonzero(border))
             if bpx == 0:
@@ -382,7 +541,7 @@ def _extract_dark_field_typography(
 
             patch_gray = sharp_gray[y0:y1, x0:x1]
             comp_vals = patch_gray[comp_padded > 0]
-            if comp_vals.size < 3:
+            if comp_vals.size < 4:
                 continue
 
             patch_vals = patch_gray[cavity_dil > 0]
@@ -390,13 +549,9 @@ def _extract_dark_field_typography(
             p85_comp = float(np.percentile(comp_vals, 85))
             hi_v = max(p85_comp, float(np.percentile(patch_vals, 94)))
             contrast = p85_comp - lo_v
-            if p85_comp < min_bright_p85 or contrast < 62.0:
+            if p85_comp < min_bright_p85 or contrast < 68.0:
                 continue
 
-            # Adaptive glow-rejection slicing:
-            # - Large luminous hero titles (`TANGO` with purple outer glow, hi_v >= 225) slice at
-            #   0.62 so the fuzzy outer glow is stripped and letter stems stay laser-sharp!
-            # - Small glyphs (`Remielle Dan`, `绝·区·零`) slice at 0.36 to keep thin strokes.
             if hi_v >= 225.0 and area >= int(round((0.8 * ppmm) ** 2)):
                 factor = 0.62
             elif direct_raw_thresh and area < int(round((0.8 * ppmm) ** 2)):
@@ -428,17 +583,15 @@ def _extract_dark_field_typography(
                     dark_field_gold[y0:y1, x0:x1], crisp_glyph
                 )
 
-    # Pass 1: Direct raw `deep_dark` cavities (tiny white/silver text: `Remielle Dan`, `绝·区·零`).
     text_barrier = cv2.bitwise_and(deep_dark, (sharp_gray < 104).astype(np.uint8) * 255)
     _scan_barrier(
         text_barrier,
         min_area=min_glyph_area,
         min_touch=0.72,
-        min_bright_p85=118.0,
+        min_bright_p85=122.0,
         direct_raw_thresh=True,
     )
 
-    # Pass 2: Large hero glyphs sealed by `deep_dark | strong_ink` (e.g. `T` in `TANGO`).
     hero_min_area = max(180, int(round((1.0 * ppmm) ** 2)))
     _scan_barrier(
         cv2.bitwise_or(deep_dark, strong_ink),
@@ -525,7 +678,6 @@ def _extract_semantic_gold_accents(
 
     gold_raw = dark_field_gold.copy()
 
-    # 1. Luminous vivid background typography & graphic shapes (e.g. bright pink `NT...FD`).
     if has_meaningful_split:
         bg_vivid = (
             (bg_mask > 0)
@@ -544,7 +696,6 @@ def _extract_semantic_gold_accents(
             if int(np.count_nonzero(bg_vivid)) / total_safe <= 0.28:
                 gold_raw = cv2.bitwise_or(gold_raw, bg_vivid)
 
-    # 2. Genuine bright metallic warm-gold ornaments on subject (gold chains/crowns/stars ONLY).
     hue = hsv[:, :, 0]
     warm_gold_ornaments = (
         (subject_mask > 0)
@@ -560,7 +711,6 @@ def _extract_semantic_gold_accents(
     if int(np.count_nonzero(warm_gold_ornaments)) / total_safe <= 0.035:
         gold_raw = cv2.bitwise_or(gold_raw, warm_gold_ornaments)
 
-    # 3. Focal vivid emblem fallback (standalone logos/badges on plain neutral backgrounds).
     if int(np.count_nonzero(gold_raw)) / total_safe < 0.004:
         valid = (safe_mask > 0) & (black_mask == 0) & (l_chan >= 118.0) & (val >= 0.55)
         vivid_focal = (valid & (sat >= 0.54) & (chroma >= 46.0)).astype(np.uint8) * 255
@@ -573,7 +723,7 @@ def _extract_semantic_gold_accents(
             gold_raw = cv2.bitwise_or(gold_raw, vivid_focal)
 
     gold_raw = cv2.bitwise_and(gold_raw, cv2.bitwise_and(safe_mask, cv2.bitwise_not(black_mask)))
-    min_gold_area = max(4, int(round((min_feature_mm * ppmm) ** 2 * 0.22)))
+    min_gold_area = max(6, int(round((min_feature_mm * ppmm) ** 2 * 0.40)))
     return _remove_small_components(gold_raw, min_gold_area)
 
 
@@ -582,7 +732,7 @@ def _split_woodcut_black_gold_enig(
     safe_mask: np.ndarray,
     min_feature_mm: float,
 ) -> CraftMasks:
-    """1:1 Ultra-sharp woodcut mode: unsharp-guided Otsu + Rust vtracer splines (ZERO line loss)."""
+    """1:1 Ultra-sharp B&W woodcut mode: unsharp-guided Otsu + Rust vtracer splines."""
     raw_gray = cv2.cvtColor(art.rgb, cv2.COLOR_RGB2GRAY)
     sharp_gray = _unsharp_gray(raw_gray, sigma=1.1, amount=0.55)
 
@@ -590,7 +740,6 @@ def _split_woodcut_black_gold_enig(
     white_raw = cv2.bitwise_and(white_raw, safe_mask)
     black_raw = cv2.bitwise_and(cv2.bitwise_not(white_raw), safe_mask)
 
-    # Minimal 2px dust filter ONLY so razor-thin hairlines & small Chinese strokes stay 100% intact!
     black_clean, ink_removed = _remove_small_components(black_raw, 2)
 
     k_blk = max(11, int(round(0.36 * art.ppmm)) | 1)
@@ -638,19 +787,17 @@ def _split_black_gold_enig(
     safe_mask: np.ndarray,
     min_feature_mm: float,
 ) -> CraftMasks:
-    """v5 4K Engraving: Tiled full-res lineart + sharp cel shadows + glow-free typography."""
+    """Dispatch black-gold ENIG splitting across 3-tone master, B&W woodcut, or color fallback."""
+    if _detect_tritone_pcb_art(art.rgb, safe_mask):
+        return _split_tritone_black_gold_enig(art, safe_mask, min_feature_mm)
     if _detect_monochrome_woodcut(art.rgb, safe_mask):
         return _split_woodcut_black_gold_enig(art, safe_mask, min_feature_mm)
 
     total_safe = max(1, int(np.count_nonzero(safe_mask)))
 
-    # 1. Tiled full-resolution neural lineart + ridge sharpening (ZERO 7x7 bloat!).
     neural_ink, strong_ink, lineart_backend = _extract_neural_lineart(art.rgb, art.ppmm)
-
-    # 2. Semantic foreground/background segmentation (`rembg:isnet-anime` ONNX).
     subject_mask, _ = _extract_subject_alpha(Image.fromarray(art.rgb), need_cutout=True)
 
-    # 3. True solid dark fabrics, bat wings, gothic outfits, dark emblem circles & badges.
     smooth = cv2.bilateralFilter(art.rgb, d=5, sigmaColor=28, sigmaSpace=18)
     l_chan = cv2.cvtColor(smooth, cv2.COLOR_RGB2LAB)[:, :, 0]
     hsv = cv2.cvtColor(smooth, cv2.COLOR_RGB2HSV)
@@ -669,22 +816,18 @@ def _split_black_gold_enig(
     )
     deep_dark = cv2.bitwise_and(deep_dark, safe_mask)
 
-    # 4. Laser-cut glow-free dark-field typography (`TANGO`, `Remielle Dan`, `EZ STUDIO`).
     dark_cavity_zone, dark_field_gold, dark_field_white = _extract_dark_field_typography(
         art.rgb,
         deep_dark,
         strong_ink,
+        subject_mask,
         safe_mask,
         min_feature_mm=min_feature_mm,
         ppmm=art.ppmm,
     )
 
     neural_ink_clean = cv2.bitwise_and(neural_ink, cv2.bitwise_not(dark_cavity_zone))
-
-    # 5. Razor-sharp edge-snapped comic cast-shadow planes (NO blurry Gaussian mud!).
-    char_shadows = _extract_cel_cast_shadows(
-        art.rgb, subject_mask, deep_dark, neural_ink_clean, safe_mask, art.ppmm
-    )
+    char_shadows = _extract_cel_cast_shadows(art.rgb, subject_mask, deep_dark, safe_mask, art.ppmm)
 
     dark_text_union = cv2.bitwise_or(dark_field_gold, dark_field_white)
     solid_dark_blocks = cv2.bitwise_or(deep_dark, char_shadows)
@@ -695,10 +838,9 @@ def _split_black_gold_enig(
     black_raw = cv2.bitwise_and(black_raw, cv2.bitwise_not(dark_text_union))
     black_raw = cv2.bitwise_and(black_raw, safe_mask)
 
-    min_dust = max(3, int(round((min_feature_mm * art.ppmm) ** 2 * 0.16)))
+    min_dust = max(4, int(round((min_feature_mm * art.ppmm) ** 2 * 0.25)))
     black_clean, ink_removed = _remove_small_components(black_raw, min_dust)
 
-    # 6. Surgical ENIG Gold placement (luminous bg typography + centerpiece dark-field titles).
     gold_clean, gold_removed = _extract_semantic_gold_accents(
         art.rgb,
         subject_mask,
@@ -713,12 +855,11 @@ def _split_black_gold_enig(
     gold_interior = cv2.erode(gold_clean, np.ones((3, 3), np.uint8))
     black_clean = cv2.bitwise_and(black_clean, cv2.bitwise_not(gold_interior))
 
-    # 7. Crisp warm-white silkscreen fills bright subject, wings, canvas, and corner badges.
     silk_raw = cv2.bitwise_and(
         safe_mask, cv2.bitwise_not(cv2.bitwise_or(black_clean, gold_clean))
     )
     silk_raw = cv2.bitwise_or(silk_raw, cv2.bitwise_and(dark_field_white, safe_mask))
-    silk_final, silk_removed = _remove_small_components(silk_raw, max(2, min_dust - 1))
+    silk_final, silk_removed = _remove_small_components(silk_raw, min_dust)
 
     return CraftMasks(
         preset_id=CraftPresetId.BLACK_GOLD_ENIG,
@@ -880,7 +1021,7 @@ def split_craft_layers(
     *,
     min_feature_mm: float = 0.18,
 ) -> CraftMasks:
-    """Dispatch artwork to the selected v5 4K-precision PCB layer-splitting engine."""
+    """Dispatch artwork to the selected v6 physical-DFM PCB layer-splitting engine."""
     safe_mask = _rasterize_polygon(
         art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
     )
