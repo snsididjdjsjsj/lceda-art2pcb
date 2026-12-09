@@ -15,6 +15,12 @@ from lceda_art2pcb.bridge.cli_runner import LcedaCliError, LcedaCliRunner
 from lceda_art2pcb.bridge.smoke import run_headless_smoke_test
 from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId, DesignSpec
 from lceda_art2pcb.domain.presets import list_presets
+from lceda_art2pcb.orchestrator import (
+    FullBuildResult,
+    run_build_pipeline,
+    run_modify_pipeline,
+    run_verify_project,
+)
 from lceda_art2pcb.pipeline import (
     analyze_image_complexity,
     audit_artwork_quality,
@@ -421,6 +427,234 @@ def preview(
             console.print(f"[yellow]质量提示（背面）：[/yellow]{w_msg}")
         for f_msg in back_audit.failures:
             console.print(f"[red]质量未达标（背面）：[/red]{f_msg}")
+
+
+def _print_build_summary(res: FullBuildResult, *, title_prefix: str) -> None:
+    v = res.build_outputs.verification
+    g = res.geometry.summary()
+    table = Table(title=f"{title_prefix} — {res.spec.project_name}")
+    table.add_column("项目", style="cyan")
+    table.add_column("结果 / 路径", style="green")
+    table.add_row(
+        "综合验收状态",
+        "[bold green]PASS[/bold green]" if v.overall == "PASS" else "[bold red]FAIL[/bold red]",
+    )
+    table.add_row("工艺预设", f"{res.spec.preset_id.value} ({res.complexity_front.input_kind})")
+    table.add_row(
+        "板框尺寸 / 形态",
+        f"{g['width_mm']} × {g['height_mm']} mm ({res.spec.board.shape.value})",
+    )
+    table.add_row("静态格式校验", "PASS" if v.format_valid else "FAIL")
+    table.add_row("独立重开可编辑", "PASS" if v.reopen_verified else "FAIL")
+    table.add_row("原生 DRC 错误数", str(v.drc.error_count))
+    table.add_row(
+        "正面物理自检",
+        f"{'PASS' if res.audit_front.passed else 'FAIL'} ({res.audit_front.score}/100, "
+        f"过细线 {res.audit_front.thin_black_ratio:.1%}, "
+        f"碎斑 {res.audit_front.speckle_density_per_cm2:.1f}/cm²)",
+    )
+    if res.audit_back is not None:
+        table.add_row(
+            "背面物理自检",
+            f"{'PASS' if res.audit_back.passed else 'FAIL'} ({res.audit_back.score}/100, "
+            f"过细线 {res.audit_back.thin_black_ratio:.1%}, "
+            f"碎斑 {res.audit_back.speckle_density_per_cm2:.1f}/cm²)",
+        )
+    table.add_row("总贝塞尔顶点数", str(g["total_vertices"]))
+    table.add_row("原生 .eprj3 工程", str(res.build_outputs.eprj3_path))
+    table.add_row("可编辑交付 ZIP", str(res.build_outputs.zip_path))
+    table.add_row("新手下单核对卡", str(res.build_outputs.order_card_path))
+    table.add_row("结构化验收报告", str(res.build_outputs.report_path))
+    console.print(table)
+    if res.preflight.applied_fixes:
+        console.print("[bold cyan]本次触发的自动修复（Auto-Fix）：[/bold cyan]")
+        for fix in res.preflight.applied_fixes:
+            console.print(f"  • {fix}")
+
+
+@app.command("build")
+def build(
+    front: Annotated[Path, typer.Option("--front", help="正面输入图片路径 (PNG/JPG)")],
+    out_dir: Annotated[Path, typer.Option("--out", help="工程与交付物输出目录")] = Path(
+        "work/build_demo"
+    ),
+    back: Annotated[Path | None, typer.Option("--back", help="背面输入图片路径（可选）")] = None,
+    project_name: Annotated[str, typer.Option("--name", help="工程名称")] = "ArtPCB_Project",
+    preset: Annotated[
+        CraftPresetId, typer.Option("--preset", help="工艺预设 ID")
+    ] = CraftPresetId.BLACK_GOLD_ENIG,
+    width_mm: Annotated[float, typer.Option("--width", help="板宽 (mm)")] = 90.0,
+    height_mm: Annotated[float, typer.Option("--height", help="板高 (mm)")] = 55.0,
+    corner_radius_mm: Annotated[float, typer.Option("--radius", help="圆角半径 (mm)")] = 1.5,
+    min_feature_mm: Annotated[
+        float, typer.Option("--min-feature", help="最小特征宽度 (mm)")
+    ] = 0.18,
+    shape: Annotated[
+        BoardShape, typer.Option("--shape", help="板框形态 (rounded_rect / contour)")
+    ] = BoardShape.ROUNDED_RECT,
+    lanyard_hole: Annotated[
+        bool, typer.Option("--hole/--no-hole", help="是否自动在质心顶部打挂件孔")
+    ] = False,
+    hole_diameter_mm: Annotated[float, typer.Option("--hole-dia", help="挂孔直径 (mm)")] = 3.0,
+    back_label: Annotated[str | None, typer.Option("--back-label", help="背面铭牌丝印文字")] = None,
+    free_coupon: Annotated[
+        bool, typer.Option("--free-coupon/--no-free-coupon", help="启用 100x100mm 免费券红线")
+    ] = True,
+    auto_fix: Annotated[
+        bool, typer.Option("--auto-fix/--no-auto-fix", help="预检超限时自动等比缩放与修正参数")
+    ] = True,
+    lceda_bin: Annotated[
+        Path | None, typer.Option("--lceda-bin", help="手动指定 lceda-pro.exe 路径")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="以 JSON 格式输出结果")] = False,
+) -> None:
+    """端到端生成嘉立创EDA 原生 .eprj3 工程并跑通格式校验、独立重开 DRC=0 与下单核对卡。"""
+    spec = DesignSpec(
+        project_name=project_name,
+        preset_id=preset,
+        board=BoardConfig(
+            width_mm=width_mm,
+            height_mm=height_mm,
+            corner_radius_mm=corner_radius_mm,
+            shape=shape,
+            free_coupon_mode=free_coupon,
+            add_lanyard_hole=lanyard_hole,
+            hole_diameter_mm=hole_diameter_mm,
+        ),
+        front_image=front,
+        back_image=back,
+        min_feature_mm=min_feature_mm,
+        back_label_text=back_label,
+    )
+    try:
+        res = run_build_pipeline(spec, out_dir, lceda_bin=lceda_bin, auto_fix=auto_fix)
+    except (ValueError, FileNotFoundError, LcedaCliError) as exc:
+        if json_output:
+            console.print(json.dumps({"overall": "FAIL", "error": str(exc)}, ensure_ascii=False))
+        else:
+            console.print(f"[red]工程构建失败：[/red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        console.print(
+            json.dumps(
+                res.build_outputs.verification.model_dump(mode="json"),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        _print_build_summary(res, title_prefix="Art2PCB 原生 .eprj3 构建完成")
+
+    if res.build_outputs.verification.overall != "PASS":
+        raise typer.Exit(code=1)
+
+
+@app.command("modify")
+def modify(
+    work_dir: Annotated[
+        Path, typer.Option("--work-dir", help="由 art2pcb build 生成的已有工程目录")
+    ],
+    width_mm: Annotated[float | None, typer.Option("--width", help="新板宽 (mm)")] = None,
+    height_mm: Annotated[float | None, typer.Option("--height", help="新板高 (mm)")] = None,
+    corner_radius_mm: Annotated[
+        float | None, typer.Option("--radius", help="新圆角半径 (mm)")
+    ] = None,
+    preset: Annotated[CraftPresetId | None, typer.Option("--preset", help="新工艺预设")] = None,
+    shape: Annotated[BoardShape | None, typer.Option("--shape", help="新板框形态")] = None,
+    lanyard_hole: Annotated[
+        bool | None, typer.Option("--hole/--no-hole", help="开启或关闭顶部挂孔")
+    ] = None,
+    hole_diameter_mm: Annotated[
+        float | None, typer.Option("--hole-dia", help="新挂孔直径 (mm)")
+    ] = None,
+    back_label: Annotated[
+        str | None, typer.Option("--back-label", help="新增/修改背面丝印铭牌文字")
+    ] = None,
+    front: Annotated[Path | None, typer.Option("--front", help="替换正面图片")] = None,
+    back: Annotated[Path | None, typer.Option("--back", help="替换背面图片")] = None,
+    min_feature_mm: Annotated[
+        float | None, typer.Option("--min-feature", help="新最小特征宽度 (mm)")
+    ] = None,
+    lceda_bin: Annotated[
+        Path | None, typer.Option("--lceda-bin", help="手动指定 lceda-pro.exe 路径")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="以 JSON 格式输出结果")] = False,
+) -> None:
+    """在已有原生 .eprj3 工程上执行增量改版，保持原工程与免费券约束并重新跑通 DRC=0。"""
+    try:
+        res = run_modify_pipeline(
+            work_dir,
+            width_mm=width_mm,
+            height_mm=height_mm,
+            corner_radius_mm=corner_radius_mm,
+            preset=preset,
+            shape=shape,
+            lanyard_hole=lanyard_hole,
+            hole_diameter_mm=hole_diameter_mm,
+            back_label_text=back_label,
+            front_image=front,
+            back_image=back,
+            min_feature_mm=min_feature_mm,
+            lceda_bin=lceda_bin,
+        )
+    except (ValueError, FileNotFoundError, LcedaCliError) as exc:
+        if json_output:
+            console.print(json.dumps({"overall": "FAIL", "error": str(exc)}, ensure_ascii=False))
+        else:
+            console.print(f"[red]增量改版失败：[/red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        console.print(
+            json.dumps(
+                res.build_outputs.verification.model_dump(mode="json"),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        _print_build_summary(res, title_prefix="Art2PCB 增量改版完成")
+
+    if res.build_outputs.verification.overall != "PASS":
+        raise typer.Exit(code=1)
+
+
+@app.command("verify")
+def verify(
+    project: Annotated[
+        Path, typer.Option("--project", help="待验收的 .eprj3 文件或其所在工程目录")
+    ],
+    lceda_bin: Annotated[
+        Path | None, typer.Option("--lceda-bin", help="手动指定 lceda-pro.exe 路径")
+    ] = None,
+    json_output: Annotated[bool, typer.Option("--json", help="以 JSON 格式输出结果")] = False,
+) -> None:
+    """对任意现有 .eprj3 工程执行静态 format validate 与独立 --headless 重开 DRC 验收。"""
+    try:
+        report = run_verify_project(project, lceda_bin=lceda_bin)
+    except (FileNotFoundError, LcedaCliError) as exc:
+        if json_output:
+            console.print(json.dumps({"overall": "FAIL", "error": str(exc)}, ensure_ascii=False))
+        else:
+            console.print(f"[red]工程验收失败：[/red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        console.print(json.dumps(report.model_dump(mode="json"), ensure_ascii=False, indent=2))
+    else:
+        table = Table(title="Art2PCB 原生工程独立验收 (verify)")
+        table.add_column("项目", style="cyan")
+        table.add_column("结果", style="green")
+        table.add_row("综合状态", report.overall)
+        table.add_row("工程路径", report.project_path)
+        table.add_row("格式校验", "PASS" if report.format_valid else "FAIL")
+        table.add_row("独立重开可编辑", "PASS" if report.reopen_verified else "FAIL")
+        table.add_row("原生 DRC 错误数", str(report.drc.error_count))
+        console.print(table)
+
+    if report.overall != "PASS":
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

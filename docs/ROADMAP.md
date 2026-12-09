@@ -12,7 +12,7 @@
 - [x] 完成 `domain/models.py` 与 `domain/presets.py` 数据契约定义
 - [x] 完成 `bridge/cli_runner.py`：封装 `lceda-pro` 发现、Windows 管道 JSON 解析、`doctor`、`open --headless`、`session close/abort`、`invoke`、`format validate`
 - [x] 真机冒烟测试：通过 Python 全自动创建一个最小 `.eprj3` 工程 → 写入闭合板框 + 原生 `FILL` 多边形 + 丝印文本 → `format validate` 校验 → 独立 `--headless` 会话重开 → 跑原生 `pcb_Drc` 并确认 `totalCount == 0` → 安全关闭会话
-- [ ] 完成官网立项报名（已备好 [PROPOSAL.md](./PROPOSAL.md)，可直接填报）
+- [x] 完成官网立项报名（已提交审核）
 
 **Phase 0 验收标准（DoD）**：
 - `pytest tests/unit` 全绿；
@@ -24,18 +24,17 @@
 
 **目标**：跑通零基础小白“本地图片 → 嘉立创EDA原生 `.eprj3` → 免费券下单核对卡”全链路。
 
-- [ ] 实现 `pipeline/preprocess.py` & `pipeline/layer_split.py`：
-  - 支持 **黑金沉金版画 (`black_gold_enig`)** 与 **白油彩色丝印 (`white_color_silk`)** 两大核心预设；
-  - 支持普通照片一键转 **半调网点/版画 (`halftone_retro`)**；
-  - 支持一键自动抠图（`rembg`）生成平滑闭合 **异形板框 + 重心挂孔**（或标准圆角矩形）。
-- [ ] 实现 `pipeline/vectorize.py`：
-  - 吸收并升级原生多边形 FILL 绕向（外环/内孔）、底面单次镜像、细线膨胀防断与碎屑过滤算法；
-  - 输出与 `.eprj3` 格式完全契合的原生图元结构。
-- [ ] 实现 `rules/coupon_rules.py` & `rules/dfm_rules.py`：
-  - 100×100mm 免费券红线体检、最小露铜线宽/间距检查、孤立碎铜告警、生成小白傻瓜式 `README_下单核对卡.md`。
-- [ ] 实现 `pipeline/preview.py`：
-  - 从最终原生几何反向渲染正反面高逼真物理材质预览图（黑油+沉金 / 白油+彩印）。
-- [ ] 实现 `cli/`（`art2pcb doctor / preflight / build / verify`）与 `mcp/`（`FastMCP` Server）+ `skills/lceda-art2pcb/SKILL.md`。
+- [x] 实现 `pipeline/preprocess.py` & `pipeline/layer_split.py` & `stylize/`：
+  - 支持 **黑金沉金版画 (`black_gold_enig`)**、**白油彩色丝印 (`white_color_silk`)** 与 **复古半调网点 (`halftone_retro`)**；
+  - 支持繁碎图繁碎度诊断、可插拔 **AI 三色版画减法重绘**（Nano Banana / Gemini / ComfyUI）与零损 Lab 分色；
+  - 支持一键自动抠图（`rembg:isnet-anime`）生成平滑闭合 **异形板框 + 质心防歪挂孔**。
+- [x] 实现 `pipeline/vectorize.py`：
+  - 集成 Rust `vtracer` 三次贝塞尔样条矢量化、CW 外环 / CCW 内孔绕向、底面单次镜像与亚 10 微米自适应采样。
+- [x] 实现 `rules/coupon_rules.py` & `pipeline/quality_audit.py`：
+  - 100×100mm 免费券红线体检与自动修复、基于 `distanceTransform` 的真实毫米级线宽/碎斑自检、自动生成小白 `README_下单核对卡.md`。
+- [x] 实现 `pipeline/preview.py` & `bridge/project_builder.py` & `orchestrator.py`：
+  - 4K 超采样物理预览、`art2pcb build / modify / verify` 原生 `.eprj3` 写入、静态 `format validate` 与独立重开 `DRC=0` 闭环。
+- [ ] 实现 `mcp/`（`FastMCP` Server）+ 5 组官方验收用例 + 多模型实测记录。
 
 **Phase 1 验收标准（DoD）**：
 - 拿 3 张不同风格的真实图片（二次元立绘、普通照片、极简 Logo）一键跑通，均生成 `OVERALL=PASS` 的 `.eprj3` 工程、预览图和下单核对卡；

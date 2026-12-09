@@ -30,13 +30,27 @@
 - 嘉立创EDA专业版客户端 **V4.1.70+**（已验证 `V4.1.126`）
 - Python 3.11+ 与 [uv](https://docs.astral.sh/uv/)
 
-### 安装、环境自检与物理效果预览
+### 快速开始（CLI 全链路）
 
 ```powershell
 uv sync --extra dev
 uv run art2pcb doctor
 uv run art2pcb presets
-uv run art2pcb preview --front your_art.jpg --preset black_gold_enig --width 90 --height 55 --out work/preview
+
+# 1. 繁碎彩图可选：先生成 PCB 三色版画重绘任务包（支持 Nano Banana / Gemini / ComfyUI）
+uv run art2pcb stylize --image front.jpg --preset black_gold_enig --width 100 --height 56 --out work/front_3tone.png
+
+# 2. 离线 4K 物理预览与真实 DFM 线宽/碎斑自检
+uv run art2pcb preview --front front.jpg --back back.jpg --preset black_gold_enig --width 100 --height 56 --out work/preview
+
+# 3. 端到端生成原生 .eprj3 工程 + format validate + 独立重开 DRC=0 + 交付 ZIP + 下单核对卡
+uv run art2pcb build --name My_ArtPCB --front front.jpg --back back.jpg --preset black_gold_enig --width 100 --height 56 --out work/my_pcb
+
+# 4. 在原 .eprj3 上增量改版（改尺寸/挂孔/铭牌，保留免费券约束并自动复验 DRC=0）
+uv run art2pcb modify --work-dir work/my_pcb --width 85 --height 48 --hole --hole-dia 3.5 --back-label "LCEDA-Art2PCB"
+
+# 5. 对任意现有 .eprj3 独立执行格式校验与重开 DRC 验收
+uv run art2pcb verify --project work/my_pcb/My_ArtPCB
 ```
 
 ### 运行单元测试
@@ -48,6 +62,8 @@ uv run pytest tests/unit
 ## 当前进度
 
 - [x] Phase 0：架构规范、立项申报书、仓库骨架、领域契约与 `lceda-pro` CLI 桥接底座
-- [ ] Phase 1：多工艺分层引擎、原生 `.eprj3` 构建与免费券体检、物理预览与 MCP Server
-- [ ] Phase 2：可插拔 AI 绘图源联动、透光/NFC 互动模板、小白 WebUI 与真实打板验证
-- [ ] Phase 3：多模型兼容性评测报告、演示视频与开源正式发布
+- [x] Iteration 1.1：可插拔 AI 三色版画风格化 + 零损 Lab 分色 + Rust `vtracer` 三次贝塞尔矢量化 + 4K 物理预览与真实 DFM 审计
+- [x] Iteration 1.2：原生 `.eprj3` 全量矢量构建、增量改版（`build / modify / verify`）、独立重开 `DRC=0` 与新手下单核对卡
+- [ ] Iteration 1.3：`FastMCP` Server、5 组赛事官方可复现验收用例与多厂商大模型兼容实测
+- [ ] Phase 2：透光/NFC 互动模板、小白高质感 Web 工作台与真实嘉立创实物打板对照
+- [ ] Phase 3：GitHub Actions CI、演示视频与开源正式发布

@@ -81,6 +81,8 @@ def build_pcb_stylize_prompt(
             f"smaller than ~{min_text_mm} mm tall on the finished board.\n"
             "- Simplify busy lace, mesh, and soft color gradients into bold, clean, flat "
             "black-and-white graphic shapes with zero stippling, speckles, or hairline scratches.\n"
+            "- NEVER invent extra woodcut hatching, feather lines, or decorative textures inside "
+            "originally smooth solid dark silhouettes; keep flat dark masses clean jet black.\n"
             "- Preserve the exact subject identity, pose, facial expression, composition, and "
             f"exact {aspect} framing of the original image."
         )
