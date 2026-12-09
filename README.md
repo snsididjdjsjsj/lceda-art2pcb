@@ -25,7 +25,10 @@
 - MCP 与多宿主挂载指南：[docs/MCP_INTEGRATION.md](docs/MCP_INTEGRATION.md)
 - 多厂商大模型兼容评测：[docs/MODEL_COMPATIBILITY.md](docs/MODEL_COMPATIBILITY.md)
 - 官方 5+1 组真机验收报告：[benchmarks/ACCEPTANCE_REPORT.md](benchmarks/ACCEPTANCE_REPORT.md)
-- Agent Skill 定义：[skills/lceda-art2pcb/SKILL.md](skills/lceda-art2pcb/SKILL.md)
+- Agent Skill 套件（3 技能模块化协作）：
+  - 主控编排 Skill：[skills/lceda-art2pcb/SKILL.md](skills/lceda-art2pcb/SKILL.md)
+  - 二次元 PCB 文生图专精 Skill（NovelAI V4.5/V5 + 多模态）：[skills/pcb-anime-artgen/SKILL.md](skills/pcb-anime-artgen/SKILL.md)
+  - 原图风格化重绘与防幻觉视觉质检 Skill：[skills/pcb-artwork-stylize-qa/SKILL.md](skills/pcb-artwork-stylize-qa/SKILL.md)
 
 ## 快速开始（Phase 0 开发版）
 
@@ -41,8 +44,11 @@ uv sync --extra dev
 uv run art2pcb doctor
 uv run art2pcb presets
 
-# 1. 繁碎彩图可选：先生成 PCB 三色版画重绘任务包（支持 Nano Banana / Gemini / ComfyUI）
-uv run art2pcb stylize --image front.jpg --preset black_gold_enig --width 100 --height 56 --out work/front_3tone.png
+# 1A. 无图起手：生成适配 NovelAI V5 的二次元黑金沉金文生图提示词任务包
+uv run art2pcb stylize --mode generate --syntax novelai_v5 --preset black_gold_enig --subject "white-haired shrine maiden, red eyes, star halo" --width 100 --height 56 --out work/front_nai.png
+
+# 1B. 有繁碎彩图：生成 PCB 三色版画保真重绘任务包（支持 Nano Banana / Gemini / ComfyUI）
+uv run art2pcb stylize --mode edit --image front.jpg --preset black_gold_enig --width 100 --height 56 --out work/front_3tone.png
 
 # 2. 离线 4K 物理预览与真实 DFM 线宽/碎斑自检
 uv run art2pcb preview --front front.jpg --back back.jpg --preset black_gold_enig --width 100 --height 56 --out work/preview
@@ -77,6 +83,6 @@ uv run pytest tests/unit
 - [x] Phase 0：架构规范、立项申报书、仓库骨架、领域契约与 `lceda-pro` CLI 桥接底座
 - [x] Iteration 1.1：可插拔 AI 三色版画风格化 + 零损 Lab 分色 + Rust `vtracer` 三次贝塞尔矢量化 + 4K 物理预览与真实 DFM 审计
 - [x] Iteration 1.2：原生 `.eprj3` 全量矢量构建、增量改版（`build / modify / verify`）、独立重开 `DRC=0` 与新手下单核对卡
-- [ ] Iteration 1.3：`FastMCP` Server、5 组赛事官方可复现验收用例与多厂商大模型兼容实测
-- [ ] Phase 2：透光/NFC 互动模板、小白高质感 Web 工作台与真实嘉立创实物打板对照
-- [ ] Phase 3：GitHub Actions CI、演示视频与开源正式发布
+- [x] Iteration 1.3：`FastMCP` Server（9 工具）、自动黑/白油与板厚写入、第四种 `cyber_translucent` 透光工艺、6/6 赛事官方真机验收 PASS 及二次元 PCB 专精 AI 生图/重绘/质检 3-Skill 套件
+- [ ] Phase 2：NFC 互动名片模板、小白高质感 Web 工作台、多厂商大模型实测与真实嘉立创实物打板对照
+- [ ] Phase 3：演示视频与开源正式发布

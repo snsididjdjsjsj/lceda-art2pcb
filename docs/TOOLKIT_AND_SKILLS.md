@@ -26,6 +26,16 @@
 
 ---
 
+### 3.1 项目内置 3-Skill 专精协作矩阵（二次元 PCB 谷子全链路）
+
+除本机前端/视频 Skills 外，本仓库内置了面向 **二次元 PCB 周边/谷子** 的 3 个标准 Agent Skills（支持 Antigravity / Claude Code / Cursor / DSH 直接加载）：
+
+1. **`skills/lceda-art2pcb/SKILL.md`**（主控编排与制板落盘）：负责免费券预检、繁碎度路由、原生 `.eprj3` 矢量构建、`format validate`、独立重开 `DRC=0` 验收与增量改版。
+2. **`skills/pcb-anime-artgen/SKILL.md`**（无图起手 / 文生图专精）：深入吸收嘉立创开源广场 PCB 艺术画物理材质规律（5–6 物理色阶、阻焊下铜皮暗纹、0.8mm FR-4 背光透光、客编预留区、1.0mm 铣刀内倒角）与 **NovelAI V4.5/V5 正宗语法**（`{}` / `N::...::`、`low/medium complexity`、Base+Character 独立角色槽防串色，杜绝 SD `(tag:1.2)` 语法污染），配合多模态模型（Nano Banana 3 / GPT-Image / Flux）配方实现一次出片即可打板。
+3. **`skills/pcb-artwork-stylize-qa/SKILL.md`**（有图减法重绘 & 400% 视觉质检）：针对高繁碎度二次元厚涂/蕾丝原图，强约束最小 `0.18mm` 线条粗细、保原画风与人物相似度、**防 AI 幻觉规则**（禁止在原本纯黑光滑大色块内无中生有添画白线条/羽毛纹），并给出 7 项量产前视觉质检放行标准。
+
+---
+
 ## 3. 统一视觉设计、UI 与动效 Skills（已在本机就绪）
 
 为确保本地 Web 工作台、物理效果预览卡片与参赛演示视频具备 **“精密硬件工坊（Precision PCB Atelier）”** 的统一高质感审美（拒绝廉价 AI 模板风），开发前端与演示素材时统一遵循以下本机已安装的 Skills：

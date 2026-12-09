@@ -27,13 +27,13 @@ class StylizeResult:
 
 
 class StylizerProvider(Protocol):
-    """Unified contract for pluggable AI image-editing backends."""
+    """Unified contract for pluggable AI image-generation & editing backends."""
 
     name: str
 
     def stylize(
         self,
-        source_image: Path,
+        source_image: Path | None,
         brief: PcbStylizeBrief,
         output_path: Path,
     ) -> StylizeResult: ...
@@ -51,7 +51,7 @@ class HostAgentPromptProvider:
 
     def stylize(
         self,
-        source_image: Path,
+        source_image: Path | None,
         brief: PcbStylizeBrief,
         output_path: Path,
     ) -> StylizeResult:
@@ -59,24 +59,30 @@ class HostAgentPromptProvider:
         brief_path = output_path.with_suffix(".stylize_brief.json")
         payload = {
             "provider": self.name,
-            "source_image": str(source_image.resolve()),
+            "mode": brief.mode,
+            "syntax": brief.syntax,
+            "source_image": str(source_image.resolve()) if source_image is not None else None,
             "target_output_image": str(output_path.resolve()),
             "preset_id": brief.preset_id.value,
             "board_mm": [brief.board_width_mm, brief.board_height_mm],
             "aspect_ratio": brief.aspect_ratio_hint,
             "min_printable_line_mm": brief.min_printable_line_mm,
             "prompt": brief.prompt,
+            "character_prompt": brief.character_prompt,
+            "undesired_content": brief.undesired_content,
             "negative_constraints": brief.negative_constraints,
         }
         brief_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        mode_label = "文生图" if brief.mode == "generate" else "图生图重绘"
         return StylizeResult(
             provider=self.name,
             status="handoff_required",
             output_image=None,
             prompt_file=brief_path,
             message=(
-                "已生成面向 PCB 制板工艺的 AI 风格化任务包，请由宿主 Agent（如 Antigravity "
-                "Nano Banana 3）执行生图并输出到目标路径，随后直接送入零损矢量分色引擎。"
+                f"已生成面向 PCB 制板工艺的 AI {mode_label}任务包（语法: {brief.syntax}），"
+                "请由宿主 Agent（如 Antigravity Nano Banana 3 或 ComfyUI NovelAI V5）"
+                "执行生图并输出到目标路径，随后直接送入零损矢量分色引擎。"
             ),
         )
 
@@ -97,7 +103,7 @@ class GeminiImageProvider:
 
     def stylize(
         self,
-        source_image: Path,
+        source_image: Path | None,
         brief: PcbStylizeBrief,
         output_path: Path,
     ) -> StylizeResult:
@@ -108,17 +114,13 @@ class GeminiImageProvider:
                 message="未检测到 GEMINI_API_KEY 环境变量，请配置后重试或改用 host_agent 模式。",
             )
 
-        mime = "image/png" if source_image.suffix.lower() == ".png" else "image/jpeg"
-        b64_img = base64.b64encode(source_image.read_bytes()).decode("ascii")
+        parts: list[dict[str, object]] = [{"text": brief.prompt}]
+        if source_image is not None:
+            mime = "image/png" if source_image.suffix.lower() == ".png" else "image/jpeg"
+            b64_img = base64.b64encode(source_image.read_bytes()).decode("ascii")
+            parts.append({"inline_data": {"mime_type": mime, "data": b64_img}})
         body = {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": brief.prompt},
-                        {"inline_data": {"mime_type": mime, "data": b64_img}},
-                    ]
-                }
-            ],
+            "contents": [{"parts": parts}],
             "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
         }
         url = (
@@ -180,7 +182,7 @@ class ComfyUINovelStudioProvider:
 
     def stylize(
         self,
-        source_image: Path,
+        source_image: Path | None,
         brief: PcbStylizeBrief,
         output_path: Path,
     ) -> StylizeResult:
@@ -197,7 +199,7 @@ class ComfyUINovelStudioProvider:
         fallback = HostAgentPromptProvider().stylize(source_image, brief, output_path)
         fallback.provider = self.name
         fallback.message = (
-            "已检测到本机 ComfyUI Novel Studio 在线，已导出 PCB 风格化任务包以便对接出图。"
+            "已检测到本机 ComfyUI Novel Studio 在线，已导出含 NovelAI V5 语法字段的 PCB 任务包。"
         )
         return fallback
 

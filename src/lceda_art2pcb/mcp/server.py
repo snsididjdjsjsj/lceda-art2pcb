@@ -125,34 +125,45 @@ def create_mcp_server() -> _McpServerCls:
 
     @mcp.tool()
     def stylize_artwork(
-        image_path: str,
         output_image_path: str,
+        image_path: str | None = None,
         preset: str = "black_gold_enig",
         provider: str = "host_agent",
+        mode: str = "edit",
+        syntax: str = "natural",
+        subject: str | None = None,
         width_mm: float = 100.0,
         height_mm: float = 56.0,
         side: str = "front",
         extra_instructions: str | None = None,
     ) -> str:
-        """为繁碎彩色原图生成 PCB 专用三色版画语义减法提示词包，或调用外部生图后端。"""
+        """编译 PCB 专用二次元文生图/图生图提示词（支持 NovelAI V5 与 Nano Banana/Gemini）。"""
+        effective_mode = "generate" if (mode == "generate" or not image_path) else "edit"
         brief = build_pcb_stylize_prompt(
             CraftPresetId(preset),
             board_width_mm=width_mm,
             board_height_mm=height_mm,
             side=side,
+            mode=effective_mode,  # type: ignore[arg-type]
+            syntax="novelai_v5" if syntax == "novelai_v5" else "natural",
+            subject=subject,
             extra_instructions=extra_instructions,
         )
         res = get_stylizer_provider(provider).stylize(
-            Path(image_path), brief, Path(output_image_path)
+            Path(image_path) if image_path else None, brief, Path(output_image_path)
         )
         return _to_json(
             {
                 "provider": res.provider,
+                "mode": brief.mode,
+                "syntax": brief.syntax,
                 "status": res.status,
                 "output_image": str(res.output_image) if res.output_image else None,
                 "prompt_file": str(res.prompt_file) if res.prompt_file else None,
                 "message": res.message,
                 "prompt": brief.prompt,
+                "character_prompt": brief.character_prompt,
+                "undesired_content": brief.undesired_content,
             }
         )
 

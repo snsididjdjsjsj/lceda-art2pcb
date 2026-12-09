@@ -5,6 +5,11 @@ description: 面向零基础用户的嘉立创EDA专业版原生电路板艺术�
 
 # LCEDA-Art2PCB Agent Skill
 
+## 协同专精 Skills（遇到 AI 生图或繁碎原图时务必先读！）
+
+- **用户无图起手 / 需 AI 绘画（NovelAI V4.5/V5 / ComfyUI Novel Studio / Nano Banana 3 / Gemini）**：先加载并遵循 [pcb-anime-artgen/SKILL.md](../pcb-anime-artgen/SKILL.md)，按目标二次元 PCB 谷子工艺（黑金书签 / 白油异形钥匙扣 / 赛博透光 / 半调网点）与对应模型原生语法生成“天生可制板”的高质原画。
+- **用户上传了繁碎原图 / 需图生图重绘与 400% 视觉质检**：先加载并遵循 [pcb-artwork-stylize-qa/SKILL.md](../pcb-artwork-stylize-qa/SKILL.md)，锁定原图五官与构图不变项、严防 AI 凭空添加羽毛/排线幻觉，并按 6 项实物制板红线完成视觉验收后再写 `.eprj3`。
+
 ## 核心约束
 
 1. **先探测、再诊断、后出图**：执行任何工程写入前，必须先运行 `art2pcb doctor` 验证本机 `lceda-pro` 状态，并通过 `preflight` 冻结 `DesignSpec`。

@@ -116,3 +116,75 @@ def test_cyber_translucent_carves_copper_and_opens_dual_solder_mask(tmp_path: Pa
     assert len(geom.back_solder_open) == len(geom.front_solder_open)
     assert geom.front_copper[0].holes_mil  # Translucent window carved out of copper!
     assert json.dumps(geom.summary())
+
+
+def test_novelai_v5_prompt_compiler_covers_all_crafts_without_sd_syntax(tmp_path: Path) -> None:
+    import re
+
+    from lceda_art2pcb.stylize import (
+        HostAgentPromptProvider,
+        build_pcb_stylize_prompt,
+    )
+
+    sd_weight_pattern = re.compile(r"\([a-zA-Z0-9_ ]+:\d+(?:\.\d+)?\)")
+
+    for preset in CraftPresetId:
+        brief = build_pcb_stylize_prompt(
+            preset,
+            board_width_mm=100.0,
+            board_height_mm=56.0,
+            mode="generate",
+            syntax="novelai_v5",
+            subject="silver-haired anime girl, red eyes, gothic ribbons",
+        )
+        assert brief.mode == "generate"
+        assert brief.syntax == "novelai_v5"
+        assert brief.character_prompt and "silver-haired anime girl" in brief.character_prompt
+        assert brief.undesired_content and len(brief.undesired_content) > 20
+        assert "ultra complexity" not in brief.prompt.lower()
+        assert not sd_weight_pattern.search(brief.prompt), f"SD syntax leaked in {preset}"
+        assert "{" in brief.prompt or "::" in brief.prompt
+
+    # Verify HostAgentPromptProvider handles text-to-image (source_image=None) cleanly
+    brief_bg = build_pcb_stylize_prompt(
+        CraftPresetId.BLACK_GOLD_ENIG,
+        mode="generate",
+        syntax="novelai_v5",
+        subject="white-haired shrine maiden",
+    )
+    out_img = tmp_path / "nai_master.png"
+    res = HostAgentPromptProvider().stylize(None, brief_bg, out_img)
+    assert res.status == "handoff_required"
+    assert res.prompt_file is not None and res.prompt_file.exists()
+    data = json.loads(res.prompt_file.read_text(encoding="utf-8"))
+    assert data["mode"] == "generate"
+    assert data["syntax"] == "novelai_v5"
+    assert data["source_image"] is None
+    assert data["character_prompt"] and "white-haired shrine maiden" in data["character_prompt"]
+    assert data["undesired_content"]
+
+
+def test_mcp_stylize_artwork_supports_text_to_pcb_novelai_v5(tmp_path: Path) -> None:
+    server = create_mcp_server()
+    out_path = tmp_path / "mcp_nai.png"
+    result = asyncio.run(
+        server.call_tool(
+            "stylize_artwork",
+            {
+                "output_image_path": str(out_path),
+                "preset": "cyber_translucent",
+                "mode": "generate",
+                "syntax": "novelai_v5",
+                "subject": "cyberpunk anime girl with glowing halo",
+                "width_mm": 80.0,
+                "height_mm": 50.0,
+            },
+        )
+    )
+    payload = json.loads(result.content[0].text)
+    assert payload["mode"] == "generate"
+    assert payload["syntax"] == "novelai_v5"
+    assert payload["status"] == "handoff_required"
+    assert payload["character_prompt"] and "cyberpunk anime girl" in payload["character_prompt"]
+    assert payload["undesired_content"]
+    assert Path(payload["prompt_file"]).exists()

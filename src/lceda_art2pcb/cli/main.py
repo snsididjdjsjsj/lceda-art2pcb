@@ -213,7 +213,9 @@ def smoke_test(
 
 @app.command("stylize")
 def stylize(
-    image: Annotated[Path, typer.Option("--image", help="待风格化的原始输入图片路径")],
+    image: Annotated[
+        Path | None, typer.Option("--image", help="待风格化的原始输入图片路径（文生图模式可省略）")
+    ] = None,
     out_image: Annotated[Path, typer.Option("--out", help="目标风格化输出路径")] = Path(
         "work/stylized/01_stylized.png"
     ),
@@ -223,17 +225,30 @@ def stylize(
     provider: Annotated[
         str, typer.Option("--provider", help="风格化后端 (host_agent / gemini / comfyui)")
     ] = "host_agent",
+    mode: Annotated[
+        str, typer.Option("--mode", help="生图模式 (edit 图生图 / generate 文生图)")
+    ] = "edit",
+    syntax: Annotated[
+        str, typer.Option("--syntax", help="提示词语法 (natural / novelai_v5)")
+    ] = "natural",
+    subject: Annotated[
+        str | None, typer.Option("--subject", help="文生图模式下的二次元角色/主题描述")
+    ] = None,
     width_mm: Annotated[float, typer.Option("--width", help="板宽 (mm)")] = 100.0,
     height_mm: Annotated[float, typer.Option("--height", help="板高 (mm)")] = 56.0,
     side: Annotated[str, typer.Option("--side", help="板面 (front / back)")] = "front",
     extra: Annotated[str | None, typer.Option("--extra", help="额外画面要求")] = None,
 ) -> None:
-    """面向繁碎原图执行 AI 三色版画减法重绘（或导出宿主 Agent 生图任务包）。"""
+    """编译 PCB 专用 AI 绘画提示词（支持 NovelAI V5 语法 / Nano Banana / 文生图 / 图生图）。"""
+    effective_mode = "generate" if (mode == "generate" or image is None) else "edit"
     brief = build_pcb_stylize_prompt(
         preset,
         board_width_mm=width_mm,
         board_height_mm=height_mm,
         side=side,
+        mode=effective_mode,  # type: ignore[arg-type]
+        syntax="novelai_v5" if syntax == "novelai_v5" else "natural",
+        subject=subject,
         extra_instructions=extra,
     )
     backend = get_stylizer_provider(provider)
@@ -242,6 +257,8 @@ def stylize(
         json.dumps(
             {
                 "provider": res.provider,
+                "mode": brief.mode,
+                "syntax": brief.syntax,
                 "status": res.status,
                 "output_image": str(res.output_image) if res.output_image else None,
                 "prompt_file": str(res.prompt_file) if res.prompt_file else None,
