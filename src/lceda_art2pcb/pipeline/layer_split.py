@@ -12,8 +12,12 @@ Supports 3 automatic input modes for `black_gold_enig`:
 
 from __future__ import annotations
 
+import gc
+import hashlib
 import math
 import os
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 
 import cv2
@@ -29,6 +33,61 @@ from lceda_art2pcb.pipeline.preprocess import (
 )
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
+# Serialize heavy ONNX / numpy allocations across FastAPI worker threads to prevent OOM spikes
+_INFERENCE_LOCK = threading.Lock()
+_LINEART_CACHE: OrderedDict[tuple[str, int, int, float], tuple[np.ndarray, np.ndarray, str]] = (
+    OrderedDict()
+)
+_SUBJECT_CACHE: OrderedDict[tuple[str, int, int], np.ndarray] = OrderedDict()
+_MAX_CACHE_ITEMS = 4
+
+
+def _rgb_cache_digest(rgb: np.ndarray) -> str:
+    """Fast deterministic fingerprint of an RGB image buffer."""
+    return hashlib.blake2b(np.ascontiguousarray(rgb).view(np.uint8), digest_size=12).hexdigest()
+
+
+def _get_cached_neural_lineart(
+    rgb: np.ndarray,
+    ppmm: float,
+) -> tuple[np.ndarray, np.ndarray, str]:
+    """Thread-safe cached wrapper around `_extract_neural_lineart`."""
+    h, w = rgb.shape[:2]
+    key = (_rgb_cache_digest(rgb), h, w, round(float(ppmm), 2))
+    with _INFERENCE_LOCK:
+        cached = _LINEART_CACHE.get(key)
+        if cached is not None:
+            _LINEART_CACHE.move_to_end(key)
+            return cached[0].copy(), cached[1].copy(), cached[2]
+
+        full, strong, backend = _extract_neural_lineart(rgb, ppmm)
+        _LINEART_CACHE[key] = (full.copy(), strong.copy(), backend)
+        while len(_LINEART_CACHE) > _MAX_CACHE_ITEMS:
+            _LINEART_CACHE.popitem(last=False)
+            gc.collect()
+        return full, strong, backend
+
+
+def _get_cached_subject_mask(rgb: np.ndarray) -> np.ndarray:
+    """Thread-safe cached wrapper around `_extract_subject_alpha`."""
+    h, w = rgb.shape[:2]
+    key = (_rgb_cache_digest(rgb), h, w)
+    with _INFERENCE_LOCK:
+        cached = _SUBJECT_CACHE.get(key)
+        if cached is not None:
+            _SUBJECT_CACHE.move_to_end(key)
+            return cached.copy()
+
+        try:
+            mask, _ = _extract_subject_alpha(Image.fromarray(rgb), need_cutout=True)
+        except Exception:
+            mask = np.full((h, w), 255, dtype=np.uint8)
+        _SUBJECT_CACHE[key] = mask.copy()
+        while len(_SUBJECT_CACHE) > _MAX_CACHE_ITEMS:
+            _SUBJECT_CACHE.popitem(last=False)
+            gc.collect()
+        return mask
 
 
 @dataclass
@@ -808,8 +867,8 @@ def _split_black_gold_enig(
 
     total_safe = max(1, int(np.count_nonzero(safe_mask)))
 
-    neural_ink, strong_ink, lineart_backend = _extract_neural_lineart(art.rgb, art.ppmm)
-    subject_mask, _ = _extract_subject_alpha(Image.fromarray(art.rgb), need_cutout=True)
+    neural_ink, strong_ink, lineart_backend = _get_cached_neural_lineart(art.rgb, art.ppmm)
+    subject_mask = _get_cached_subject_mask(art.rgb)
 
     smooth = cv2.bilateralFilter(art.rgb, d=5, sigmaColor=28, sigmaSpace=18)
     l_chan = cv2.cvtColor(smooth, cv2.COLOR_RGB2LAB)[:, :, 0]
@@ -902,7 +961,7 @@ def _split_halftone_retro(
     """Pop-art halftone PCB: fine brushed-gold hex dots + razor-sharp carved neural lineart."""
     total_safe = max(1, int(np.count_nonzero(safe_mask)))
 
-    ink_lines, strong_ink, lineart_backend = _extract_neural_lineart(art.rgb, art.ppmm)
+    ink_lines, strong_ink, lineart_backend = _get_cached_neural_lineart(art.rgb, art.ppmm)
     ink_lines = cv2.bitwise_and(ink_lines, safe_mask)
 
     gray = cv2.cvtColor(art.rgb, cv2.COLOR_RGB2GRAY)

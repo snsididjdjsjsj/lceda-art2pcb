@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import gc
 import io
 import json
+import threading
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -48,6 +50,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 WEB_SESSIONS_DIR = REPO_ROOT / "work" / "web_sessions"
 WEB_DEMOS_DIR = REPO_ROOT / "web" / "public" / "demos"
 WEB_DIST_DIR = REPO_ROOT / "web" / "dist"
+
+# Serialize heavy preview/build pipelines so rapid UI clicks cannot spike RAM into OOM
+_PIPELINE_LOCK = threading.Lock()
 
 
 class PreflightRequest(BaseModel):
@@ -330,48 +335,64 @@ def create_app() -> FastAPI:
             return {"ok": False, "preflight": pf.model_dump(mode="json")}
 
         preview_ppmm = 14.0
-        front_art = prepare_artwork(front_p, spec.board, ppmm=preview_ppmm)
-        comp_f = analyze_image_complexity(front_art.rgb, front_art.board_mask, spec.preset_id)
-        add_mask = _decode_mask_b64(req.gold_add_mask_b64)
-        erase_mask = _decode_mask_b64(req.gold_erase_mask_b64)
-        target_rgb = _parse_rgb(req.gold_target_rgb)
-        masks_f = split_craft_layers(
-            front_art,
-            spec.preset_id,
-            min_feature_mm=spec.min_feature_mm,
-            gold_strategy=req.gold_strategy,
-            gold_target_rgb=target_rgb,
-            gold_tolerance=req.gold_tolerance,
-            gold_add_mask=add_mask,
-            gold_erase_mask=erase_mask,
-        )
+        with _PIPELINE_LOCK:
+            try:
+                front_art = prepare_artwork(front_p, spec.board, ppmm=preview_ppmm)
+                comp_f = analyze_image_complexity(
+                    front_art.rgb, front_art.board_mask, spec.preset_id
+                )
+                add_mask = _decode_mask_b64(req.gold_add_mask_b64)
+                erase_mask = _decode_mask_b64(req.gold_erase_mask_b64)
+                target_rgb = _parse_rgb(req.gold_target_rgb)
+                masks_f = split_craft_layers(
+                    front_art,
+                    spec.preset_id,
+                    min_feature_mm=spec.min_feature_mm,
+                    gold_strategy=req.gold_strategy,
+                    gold_target_rgb=target_rgb,
+                    gold_tolerance=req.gold_tolerance,
+                    gold_add_mask=add_mask,
+                    gold_erase_mask=erase_mask,
+                )
 
-        back_art = None
-        masks_b = None
-        if back_p is not None:
-            back_art = prepare_artwork(back_p, spec.board, ppmm=preview_ppmm)
-            masks_b = split_craft_layers(
-                back_art,
-                spec.preset_id,
-                min_feature_mm=spec.min_feature_mm,
-                gold_strategy=req.gold_strategy,
-            )
+                back_art = None
+                masks_b = None
+                if back_p is not None:
+                    back_art = prepare_artwork(back_p, spec.board, ppmm=preview_ppmm)
+                    masks_b = split_craft_layers(
+                        back_art,
+                        spec.preset_id,
+                        min_feature_mm=spec.min_feature_mm,
+                        gold_strategy=req.gold_strategy,
+                    )
 
-        geom = vectorize_artwork(
-            front_art, masks_f, back_art=back_art, back_masks=masks_b, mirror_back_once=True
-        )
-        audit_f = audit_artwork_quality(front_art, masks_f, geom)
-        session_id = f"prev_{uuid.uuid4().hex[:8]}"
-        out_dir = WEB_SESSIONS_DIR / session_id
-        layer_files = render_studio_layers(
-            geom,
-            spec.preset_id,
-            out_dir,
-            ppmm=preview_ppmm,
-            front_source_rgb=front_art.rgb,
-            back_source_rgb=back_art.rgb if back_art is not None else None,
-            min_feature_mm=spec.min_feature_mm,
-        )
+                geom = vectorize_artwork(
+                    front_art,
+                    masks_f,
+                    back_art=back_art,
+                    back_masks=masks_b,
+                    mirror_back_once=True,
+                )
+                audit_f = audit_artwork_quality(front_art, masks_f, geom)
+                session_id = f"prev_{uuid.uuid4().hex[:8]}"
+                out_dir = WEB_SESSIONS_DIR / session_id
+                layer_files = render_studio_layers(
+                    geom,
+                    spec.preset_id,
+                    out_dir,
+                    ppmm=preview_ppmm,
+                    front_source_rgb=front_art.rgb,
+                    back_source_rgb=back_art.rgb if back_art is not None else None,
+                    min_feature_mm=spec.min_feature_mm,
+                )
+            except MemoryError as exc:
+                gc.collect()
+                raise HTTPException(
+                    status_code=503,
+                    detail="本地图像处理内存瞬时不足，请稍候重试或减小画稿分辨率。",
+                ) from exc
+            finally:
+                gc.collect()
 
         return {
             "ok": True,
@@ -426,11 +447,21 @@ def create_app() -> FastAPI:
             gold_add_mask_path=add_mask_path,
             gold_erase_mask_path=erase_mask_path,
         )
-        result = run_build_pipeline(
-            spec,
-            work_dir,
-            auto_fix=req.auto_fix,
-        )
+        with _PIPELINE_LOCK:
+            try:
+                result = run_build_pipeline(
+                    spec,
+                    work_dir,
+                    auto_fix=req.auto_fix,
+                )
+            except MemoryError as exc:
+                gc.collect()
+                raise HTTPException(
+                    status_code=503,
+                    detail="构建原生工程时内存瞬时不足，请关闭多余标签页后重试。",
+                ) from exc
+            finally:
+                gc.collect()
         bo = result.build_outputs
         ver = bo.verification
         zip_url = None
