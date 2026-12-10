@@ -26,12 +26,14 @@ class BoardShape(StrEnum):
 
 
 class GoldStrategy(StrEnum):
-    """ENIG gold placement decision strategy for black-gold PCB art."""
+    """ENIG gold & physical layer assignment strategy for black-gold PCB art."""
 
     AUTO_GOLD = "auto_gold"  # Classic genuine gold & dark-field emblems
     HERO_CHROMA = "hero_chroma"  # Highest-chroma non-skin focal accent -> ENIG gold
     FRAME_ONLY = "frame_only"  # Pure B&W character + precision industrial gold corner frame
     NONE = "none"  # Pure monochrome matte-black & white silkscreen print
+    PALETTE_MAP = "palette_map"  # HueForge/quantette CIE Lab dominant palette -> material remapping
+    TONE_5_LEVEL = "tone_5_level"  # rei512/img2pcb 5-tone physical PCB luminance stackup
 
 
 class CheckSeverity(StrEnum):
@@ -91,6 +93,10 @@ class DesignSpec(BaseModel):
     gold_tolerance: float = Field(default=28.0, ge=8.0, le=75.0)
     gold_add_mask_path: Path | None = None
     gold_erase_mask_path: Path | None = None
+    palette_k: int = Field(default=7, ge=4, le=10)
+    palette_map: list[str] | None = None
+    tone_thresholds: list[int] | None = None
+    preserve_lineart: bool = True
 
     @field_validator("project_name")
     @classmethod

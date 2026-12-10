@@ -5,10 +5,34 @@ export type CraftPresetId =
   | 'halftone_retro';
 
 export type BoardShape = 'rounded_rect' | 'contour';
-export type GoldStrategy = 'auto_gold' | 'hero_chroma' | 'frame_only' | 'none';
+export type GoldStrategy =
+  | 'auto_gold'
+  | 'hero_chroma'
+  | 'frame_only'
+  | 'none'
+  | 'palette_map'
+  | 'tone_5_level';
+export type PcbMaterial = 'black' | 'copper_black' | 'bare_fr4' | 'gold' | 'white';
 export type ViewportMode = '3d' | '2d' | 'pipeline';
 export type LightingRig = 'studio' | 'gallery' | 'backlit';
 export type OrderIdCorner = 'bottom_right' | 'bottom_left' | 'top_right' | 'top_left';
+
+export interface PaletteSwatch {
+  index: number;
+  hex: string;
+  rgb: [number, number, number];
+  ratio: number;
+  luma: number;
+  chroma: number;
+  default_material: PcbMaterial;
+  is_skin_like: boolean;
+}
+
+export interface SamPoint {
+  x: number;
+  y: number;
+  label: 1 | 0;
+}
 
 export interface LayerUrls {
   front_cutout?: string;

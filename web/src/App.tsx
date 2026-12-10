@@ -30,6 +30,8 @@ import type {
   HistorySnapshot,
   LayerUrls,
   OrderIdCorner,
+  PaletteSwatch,
+  PcbMaterial,
   StatusPayload,
   StylizeResponse,
   ViewportMode,
@@ -73,13 +75,21 @@ export default function App() {
   const [showOrderId, setShowOrderId] = useState(true);
   const [orderIdCorner, setOrderIdCorner] = useState<OrderIdCorner>('bottom_right');
 
-  // ENIG Gold placement strategy + 2D eyedropper/brush/eraser state
+  // ENIG Gold placement strategy + Lab Palette + 5-Tone + 2D MobileSAM/brush state
   const [goldStrategy, setGoldStrategy] = useState<GoldStrategy>('auto_gold');
   const [goldTargetRgb, setGoldTargetRgb] = useState<[number, number, number] | null>(null);
   const [goldTolerance, setGoldTolerance] = useState(28);
   const [goldAddMaskB64, setGoldAddMaskB64] = useState<string | null>(null);
   const [goldEraseMaskB64, setGoldEraseMaskB64] = useState<string | null>(null);
   const [goldToolRequestSeq, setGoldToolRequestSeq] = useState(0);
+  const [paletteK, setPaletteK] = useState(7);
+  const [paletteSwatches, setPaletteSwatches] = useState<PaletteSwatch[]>([]);
+  const [paletteMap, setPaletteMap] = useState<PcbMaterial[]>([]);
+  const [paletteLoading, setPaletteLoading] = useState(false);
+  const [toneThresholds, setToneThresholds] = useState<[number, number, number, number]>([
+    52, 108, 152, 198,
+  ]);
+  const [preserveLineart, setPreserveLineart] = useState(true);
 
   const [frontPath, setFrontPath] = useState('assets/demos/demo_black_gold_front.jpg');
   const [backPath, setBackPath] = useState<string | null>('assets/demos/demo_black_gold_back.jpg');
@@ -149,6 +159,8 @@ export default function App() {
       setGoldTargetRgb(null);
       setGoldAddMaskB64(null);
       setGoldEraseMaskB64(null);
+      setPaletteSwatches([]);
+      setPaletteMap([]);
       setProjectName(`ArtPCB_${demo.id}`);
       setDirty(false);
 
@@ -322,6 +334,10 @@ export default function App() {
         goldTolerance?: number;
         goldAddMaskB64?: string | null;
         goldEraseMaskB64?: string | null;
+        paletteK?: number;
+        paletteMap?: PcbMaterial[] | null;
+        toneThresholds?: [number, number, number, number];
+        preserveLineart?: boolean;
       }
     ) => {
       const effFront = overrideFront ?? frontPath;
@@ -341,6 +357,11 @@ export default function App() {
         overrides && 'goldEraseMaskB64' in overrides
           ? overrides.goldEraseMaskB64
           : goldEraseMaskB64;
+      const effPalK = overrides?.paletteK ?? paletteK;
+      const effPalMap =
+        overrides && 'paletteMap' in overrides ? overrides.paletteMap : paletteMap;
+      const effToneT = overrides?.toneThresholds ?? toneThresholds;
+      const effPreserveInk = overrides?.preserveLineart ?? preserveLineart;
 
       const cacheKey = JSON.stringify([
         effFront,
@@ -356,6 +377,10 @@ export default function App() {
         effGoldStrat,
         effGoldRgb,
         effGoldTol,
+        effPalK,
+        effPalMap,
+        effToneT,
+        effPreserveInk,
         effAddMask ? effAddMask.length : 0,
         effEraseMask ? effEraseMask.length : 0,
       ]);
@@ -408,6 +433,10 @@ export default function App() {
             gold_tolerance: effGoldTol,
             gold_add_mask_b64: effAddMask,
             gold_erase_mask_b64: effEraseMask,
+            palette_k: effPalK,
+            palette_map: effPalMap && effPalMap.length > 0 ? effPalMap : null,
+            tone_thresholds: effToneT,
+            preserve_lineart: effPreserveInk,
           }),
         });
         if (!resp.ok || reqId !== previewReqIdRef.current) return;
@@ -487,8 +516,61 @@ export default function App() {
       goldTolerance,
       goldAddMaskB64,
       goldEraseMaskB64,
+      paletteK,
+      paletteMap,
+      toneThresholds,
+      preserveLineart,
       pushSnapshot,
     ]
+  );
+
+  const loadDominantPalette = useCallback(
+    async (
+      targetPath: string,
+      k: number,
+      w: number,
+      h: number,
+      sh: BoardShape,
+      autoPreview = true
+    ) => {
+      setPaletteLoading(true);
+      try {
+        const resp = await fetch('/api/palette', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            front_path: targetPath,
+            width_mm: w,
+            height_mm: h,
+            shape: sh,
+            corner_radius_mm: cornerRadiusMm,
+            palette_k: k,
+          }),
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.ok) {
+          const swatches = (data.swatches || []) as PaletteSwatch[];
+          const defaults = (data.default_materials || []) as PcbMaterial[];
+          setPaletteSwatches(swatches);
+          setPaletteMap(defaults);
+          if (autoPreview) {
+            void runLivePreview(targetPath, undefined, `${frontLabel} · 主色调色板`, {
+              w,
+              h,
+              shape: sh,
+              goldStrategy: 'palette_map',
+              goldTargetRgb: null,
+              paletteK: k,
+              paletteMap: defaults,
+            });
+          }
+        }
+      } finally {
+        setPaletteLoading(false);
+      }
+    },
+    [cornerRadiusMm, frontLabel, runLivePreview]
   );
 
   const handleUploadFile = async (targetSide: 'front' | 'back', file: File) => {
@@ -510,6 +592,8 @@ export default function App() {
       setGoldTargetRgb(null);
       setGoldAddMaskB64(null);
       setGoldEraseMaskB64(null);
+      setPaletteSwatches([]);
+      setPaletteMap([]);
       if (data.complexity) setFrontComplexity(data.complexity as ComplexityReport);
 
       const nextBack =
@@ -532,7 +616,11 @@ export default function App() {
       if (data.complexity?.recommend_ai_stylize && presetId === 'black_gold_enig') {
         toast.warning('检测到繁碎彩图：建议改用「白油彩印」或先经「AI 三色版画重绘」');
       }
-      await runLivePreview(data.path, nextBack, cleanName, { w: sugW, h: sugH });
+      if (goldStrategy === 'palette_map') {
+        await loadDominantPalette(data.path, paletteK, sugW, sugH, shape, true);
+      } else {
+        await runLivePreview(data.path, nextBack, cleanName, { w: sugW, h: sugH });
+      }
     } else {
       setBackPath(data.path);
       setBackFileLabel(file.name);
@@ -592,6 +680,10 @@ export default function App() {
           gold_tolerance: goldTolerance,
           gold_add_mask_b64: goldAddMaskB64,
           gold_erase_mask_b64: goldEraseMaskB64,
+          palette_k: paletteK,
+          palette_map: paletteMap.length > 0 ? paletteMap : null,
+          tone_thresholds: toneThresholds,
+          preserve_lineart: preserveLineart,
         }),
       });
       if (!resp.ok) {
@@ -838,6 +930,9 @@ export default function App() {
               {viewMode === '2d' && (
                 <CadInspector2D
                   presetId={presetId}
+                  frontPath={frontPath}
+                  shape={shape}
+                  cornerRadiusMm={cornerRadiusMm}
                   widthMm={widthMm}
                   heightMm={heightMm}
                   layers={layers}
@@ -949,10 +1044,23 @@ export default function App() {
               onSelectGoldStrategy={(g) => {
                 setGoldStrategy(g);
                 setGoldTargetRgb(null);
-                runLivePreview(undefined, undefined, `${frontLabel} · ${g}`, {
-                  goldStrategy: g,
-                  goldTargetRgb: null,
-                });
+                if (g === 'palette_map') {
+                  if (paletteSwatches.length === 0) {
+                    void loadDominantPalette(frontPath, paletteK, widthMm, heightMm, shape, true);
+                  } else {
+                    void runLivePreview(undefined, undefined, `${frontLabel} · 主色调色板`, {
+                      goldStrategy: 'palette_map',
+                      goldTargetRgb: null,
+                      paletteK,
+                      paletteMap,
+                    });
+                  }
+                } else {
+                  void runLivePreview(undefined, undefined, `${frontLabel} · ${g}`, {
+                    goldStrategy: g,
+                    goldTargetRgb: null,
+                  });
+                }
               }}
               goldTargetRgb={goldTargetRgb}
               goldTolerance={goldTolerance}
@@ -978,11 +1086,56 @@ export default function App() {
                   goldAddMaskB64: null,
                   goldEraseMaskB64: null,
                 });
-                toast('已清空 2D 手绘沉金');
+                toast('已清空 2D 选物/手绘沉金');
               }}
               onJumpTo2dGoldTools={() => {
                 setViewMode('2d');
                 setGoldToolRequestSeq((s) => s + 1);
+              }}
+              paletteK={paletteK}
+              paletteSwatches={paletteSwatches}
+              paletteMap={paletteMap}
+              paletteLoading={paletteLoading}
+              onChangePaletteK={(k) => {
+                setPaletteK(k);
+                void loadDominantPalette(frontPath, k, widthMm, heightMm, shape, true);
+              }}
+              onChangePaletteMaterial={(idx, mat) => {
+                const next = [...paletteMap];
+                while (next.length < paletteSwatches.length) {
+                  next.push(paletteSwatches[next.length]?.default_material || 'white');
+                }
+                next[idx] = mat;
+                setPaletteMap(next);
+                void runLivePreview(undefined, undefined, `${frontLabel} · 调色板微调`, {
+                  goldStrategy: 'palette_map',
+                  paletteMap: next,
+                });
+              }}
+              onResetPaletteMap={() => {
+                const defaults = paletteSwatches.map((s) => s.default_material);
+                setPaletteMap(defaults);
+                void runLivePreview(undefined, undefined, `${frontLabel} · 默认调色板`, {
+                  goldStrategy: 'palette_map',
+                  paletteMap: defaults,
+                });
+              }}
+              toneThresholds={toneThresholds}
+              onChangeToneThresholds={(nextT, commit) => {
+                setToneThresholds(nextT);
+                if (commit) {
+                  void runLivePreview(undefined, undefined, `${frontLabel} · 五阶物理`, {
+                    goldStrategy: 'tone_5_level',
+                    toneThresholds: nextT,
+                  });
+                }
+              }}
+              preserveLineart={preserveLineart}
+              onTogglePreserveLineart={(v) => {
+                setPreserveLineart(v);
+                void runLivePreview(undefined, undefined, `${frontLabel} · 线稿保护`, {
+                  preserveLineart: v,
+                });
               }}
               widthMm={widthMm}
               heightMm={heightMm}

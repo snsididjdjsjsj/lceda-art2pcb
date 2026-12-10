@@ -11,18 +11,26 @@ import {
   FlipHorizontal2,
   MoveHorizontal,
   Hand,
+  Wand2,
   Pipette,
   Paintbrush,
   Eraser,
   RotateCcw,
+  Loader2,
+  Plus,
+  Minus,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CraftPresetId, LayerUrls, OrderIdCorner } from '../types';
+import type { BoardShape, CraftPresetId, LayerUrls, OrderIdCorner, SamPoint } from '../types';
 
-type Tool2D = 'pan' | 'eyedropper' | 'brush' | 'eraser';
+type Tool2D = 'pan' | 'sam' | 'eyedropper' | 'brush' | 'eraser';
 
 interface CadInspector2DProps {
   presetId: CraftPresetId;
+  frontPath: string;
+  shape: BoardShape;
+  cornerRadiusMm: number;
   widthMm: number;
   heightMm: number;
   layers: LayerUrls;
@@ -41,6 +49,9 @@ interface CadInspector2DProps {
 
 export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   presetId,
+  frontPath,
+  shape,
+  cornerRadiusMm,
   widthMm,
   heightMm,
   layers,
@@ -65,6 +76,15 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   const [side, setSide] = useState<'front' | 'back'>('front');
   const [tool, setTool] = useState<Tool2D>('pan');
   const [brushMm, setBrushMm] = useState(5.0);
+
+  // MobileSAM interactive click-to-segment state
+  const [samPoints, setSamPoints] = useState<SamPoint[]>([]);
+  const [samLoading, setSamLoading] = useState(false);
+  const [samOverlayUrl, setSamOverlayUrl] = useState<string | null>(null);
+  const [samMaskB64, setSamMaskB64] = useState<string | null>(null);
+  const [samMeta, setSamMeta] = useState<{ backend: string; iou: number; coverage: number } | null>(
+    null
+  );
 
   const [zoom, setZoom] = useState(1.0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -95,10 +115,18 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   useEffect(() => {
     if (goldToolRequestSeq > 0 && presetId === 'black_gold_enig') {
       setSide('front');
-      setTool('eyedropper');
-      setSplitCompare(false);
+      setTool('sam');
+      setSplitCompare(true);
     }
   }, [goldToolRequestSeq, presetId]);
+
+  // Reset MobileSAM active selection when front image changes
+  useEffect(() => {
+    setSamPoints([]);
+    setSamOverlayUrl(null);
+    setSamMaskB64(null);
+    setSamMeta(null);
+  }, [frontPath]);
 
   const baseWidthPx = 560;
   const aspect = Math.max(0.4, Math.min(2.6, widthMm / Math.max(10, heightMm)));
@@ -227,6 +255,99 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
     redrawOverlayPreview();
   };
 
+  const runSamSegment = async (nextPts: SamPoint[]) => {
+    setSamPoints(nextPts);
+    if (nextPts.length === 0) {
+      setSamOverlayUrl(null);
+      setSamMaskB64(null);
+      setSamMeta(null);
+      return;
+    }
+    setSamLoading(true);
+    try {
+      const resp = await fetch('/api/segment/point', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          front_path: frontPath,
+          width_mm: widthMm,
+          height_mm: heightMm,
+          shape,
+          corner_radius_mm: cornerRadiusMm,
+          points: nextPts,
+        }),
+      });
+      if (!resp.ok) {
+        toast.error('智能选物分割失败');
+        return;
+      }
+      const data = await resp.json();
+      if (data.ok) {
+        setSamOverlayUrl(data.overlay_b64);
+        setSamMaskB64(data.mask_b64);
+        setSamMeta({
+          backend: data.backend === 'mobilesam_onnx' ? 'MobileSAM' : '区域分割',
+          iou: data.iou ?? 0,
+          coverage: data.coverage_ratio ?? 0,
+        });
+      }
+    } catch {
+      toast.error('智能选物请求异常');
+    } finally {
+      setSamLoading(false);
+    }
+  };
+
+  const applySamSelectionToGold = (mode: 'add' | 'erase') => {
+    if (!samMaskB64 || !addCanvasRef.current || !eraseCanvasRef.current) return;
+    const maskImg = new Image();
+    maskImg.onload = () => {
+      const addC = addCanvasRef.current;
+      const erC = eraseCanvasRef.current;
+      if (!addC || !erC) return;
+
+      // Convert grayscale mask PNG (black/white) into alpha-masked tint canvas so destination-out works!
+      const tmp = document.createElement('canvas');
+      tmp.width = boardW;
+      tmp.height = boardH;
+      const tctx = tmp.getContext('2d')!;
+      tctx.drawImage(maskImg, 0, 0, boardW, boardH);
+      const idata = tctx.getImageData(0, 0, boardW, boardH);
+      const px = idata.data;
+      const isAdd = mode === 'add';
+      for (let i = 0; i < px.length; i += 4) {
+        const v = px[i];
+        if (v > 127) {
+          px[i] = isAdd ? 229 : 248;
+          px[i + 1] = isAdd ? 190 : 113;
+          px[i + 2] = isAdd ? 75 : 113;
+          px[i + 3] = 255;
+        } else {
+          px[i + 3] = 0;
+        }
+      }
+      tctx.putImageData(idata, 0, 0);
+
+      const targetCtx = (isAdd ? addC : erC).getContext('2d')!;
+      const oppositeCtx = (isAdd ? erC : addC).getContext('2d')!;
+
+      targetCtx.drawImage(tmp, 0, 0);
+      oppositeCtx.save();
+      oppositeCtx.globalCompositeOperation = 'destination-out';
+      oppositeCtx.drawImage(tmp, 0, 0);
+      oppositeCtx.restore();
+
+      redrawOverlayPreview();
+      onCommitGoldMasks(addC.toDataURL('image/png'), erC.toDataURL('image/png'));
+      setSamPoints([]);
+      setSamOverlayUrl(null);
+      setSamMaskB64(null);
+      setSamMeta(null);
+      toast.success(isAdd ? '已将选中物体一键转为沉金' : '已将选中物体一键取消沉金');
+    };
+    maskImg.src = samMaskB64;
+  };
+
   const sampleEyedropperAt = (normX: number, normY: number) => {
     const img = srcImgRef.current;
     if (!img) {
@@ -270,6 +391,12 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
     if (isBlackGoldFront && tool !== 'pan') {
       const pt = getLocalBoardPt(e.clientX, e.clientY);
       if (pt && pt.normX >= 0 && pt.normX <= 1 && pt.normY >= 0 && pt.normY <= 1) {
+        if (tool === 'sam') {
+          e.preventDefault();
+          const label: 1 | 0 = e.button === 2 || e.altKey ? 0 : 1;
+          void runSamSegment([...samPoints, { x: pt.normX, y: pt.normY, label }]);
+          return;
+        }
         if (tool === 'eyedropper') {
           sampleEyedropperAt(pt.normX, pt.normY);
           return;
@@ -483,9 +610,14 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
           {(
             [
               { id: 'pan', label: '平移检视', icon: Hand },
-              { id: 'eyedropper', label: '吸管选金（点原图选色转沉金）', icon: Pipette },
-              { id: 'brush', label: '涂金笔（涂抹增加沉金，智能贴合线稿）', icon: Paintbrush },
-              { id: 'eraser', label: '擦金橡皮（一笔抹除误镀金）', icon: Eraser },
+              {
+                id: 'sam',
+                label: 'MobileSAM 智能选物（左键点物体加选，右键/Alt 排除）',
+                icon: Wand2,
+              },
+              { id: 'eyedropper', label: '吸管选色转金', icon: Pipette },
+              { id: 'brush', label: '涂金笔（精细微调）', icon: Paintbrush },
+              { id: 'eraser', label: '擦金橡皮（精细微调）', icon: Eraser },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -497,7 +629,7 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
                 title={item.label}
                 onClick={() => {
                   setTool(item.id);
-                  if (item.id === 'eyedropper') setSplitCompare(true);
+                  if (item.id === 'eyedropper' || item.id === 'sam') setSplitCompare(true);
                   if (item.id === 'brush' || item.id === 'eraser') setSplitCompare(false);
                 }}
                 className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors ${
@@ -549,6 +681,9 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
+        onContextMenu={(e) => {
+          if (isBlackGoldFront && tool === 'sam') e.preventDefault();
+        }}
         className={`relative flex flex-1 items-center justify-center overflow-hidden ${canvasCursor}`}
       >
         <div
@@ -608,6 +743,27 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
               ref={displayCanvasRef}
               className="pointer-events-none absolute inset-0 h-full w-full"
             />
+
+            {/* MobileSAM Glowing Object Selection Overlay + Prompt Pins */}
+            {samOverlayUrl && (
+              <img
+                src={samOverlayUrl}
+                alt="MobileSAM 选区"
+                draggable={false}
+                className="pointer-events-none absolute inset-0 z-10 h-full w-full object-contain"
+              />
+            )}
+            {samPoints.map((pt, idx) => (
+              <span
+                key={`${idx}-${pt.x}-${pt.y}`}
+                style={{ left: `${pt.x * 100}%`, top: `${pt.y * 100}%` }}
+                className={`pointer-events-none absolute z-20 flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white text-[10px] font-bold text-white shadow-md ${
+                  pt.label === 1 ? 'bg-emerald-500' : 'bg-rose-500'
+                }`}
+              >
+                {pt.label === 1 ? '+' : '−'}
+              </span>
+            ))}
           </div>
 
           {/* Precision CAD Cursor Crosshairs */}
@@ -668,21 +824,72 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
             </div>
           )}
         </div>
+
+        {/* Floating MobileSAM Action Bar when an object is selected */}
+        {(samLoading || samOverlayUrl) && isBlackGoldFront && (
+          <div className="absolute bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-[#363640] bg-[#18181C]/95 px-3 py-2 text-[12px] shadow-2xl backdrop-blur-md">
+            {samLoading ? (
+              <div className="flex items-center gap-2 px-2 text-[#D4D4DC]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>MobileSAM 语义抠取中…</span>
+              </div>
+            ) : (
+              <>
+                <span className="font-mono text-[#A1A1AA]">
+                  {samMeta?.backend || 'MobileSAM'} ·{' '}
+                  {((samMeta?.coverage ?? 0) * 100).toFixed(1)}%
+                </span>
+                <div className="h-4 w-px bg-[#2E2E36]" />
+                <button
+                  type="button"
+                  onClick={() => applySamSelectionToGold('add')}
+                  className="flex cursor-pointer items-center gap-1 rounded-md bg-[#F2F2F5] px-2.5 py-1 font-medium text-[#141416] hover:bg-white"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>设为沉金</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySamSelectionToGold('erase')}
+                  className="flex cursor-pointer items-center gap-1 rounded-md border border-[#34343D] bg-[#222228] px-2.5 py-1 text-[#F2F2F5] hover:bg-[#2C2C34]"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                  <span>取消沉金</span>
+                </button>
+                <button
+                  type="button"
+                  title="清除当前选区"
+                  onClick={() => {
+                    setSamPoints([]);
+                    setSamOverlayUrl(null);
+                    setSamMaskB64(null);
+                    setSamMeta(null);
+                  }}
+                  className="cursor-pointer rounded-md p-1 text-[#8E8E98] hover:bg-[#26262E] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Bottom Telemetry Bar */}
       <div className="z-20 flex h-11 shrink-0 items-center justify-between border-t border-[#26262B] bg-[#18181B] px-5 text-[13px] text-[#A1A1AA]">
         <div className="flex items-center gap-4 font-mono tabular-nums">
           <span>
-            {tool === 'eyedropper'
-              ? '吸管模式：直接点击原图上的道具/眼睛/发饰将其映射为沉金'
-              : tool === 'brush'
-                ? '涂金笔：在板面涂抹增加沉金（松手自动贴合线稿矢量化）'
-                : tool === 'eraser'
-                  ? '擦金橡皮：一笔擦除不想要的误镀金区域'
-                  : cursorInfo
-                    ? `X ${cursorInfo.mmX.toFixed(1)} mm · Y ${cursorInfo.mmY.toFixed(1)} mm`
-                    : '滚轮缩放 · 拖拽平移 · 左侧工具栏支持吸管/涂金/擦金'}
+            {tool === 'sam'
+              ? 'MobileSAM 智能选物：左键点击任意物体轮廓选中 · 右键/Alt 点选排除背景'
+              : tool === 'eyedropper'
+                ? '吸管模式：点击原图采样色彩映射沉金'
+                : tool === 'brush'
+                  ? '涂金笔：精细手绘增加沉金'
+                  : tool === 'eraser'
+                    ? '擦金橡皮：精细擦除误镀金'
+                    : cursorInfo
+                      ? `X ${cursorInfo.mmX.toFixed(1)} mm · Y ${cursorInfo.mmY.toFixed(1)} mm`
+                      : '滚轮缩放 · 拖拽平移 · 左侧工具栏支持 MobileSAM 点选物体镀金'}
           </span>
         </div>
 

@@ -101,6 +101,10 @@ def run_build_pipeline(
         gold_tolerance=frozen_spec.gold_tolerance,
         gold_add_mask=add_mask_arr,
         gold_erase_mask=erase_mask_arr,
+        palette_k=frozen_spec.palette_k,
+        palette_map=frozen_spec.palette_map,
+        tone_thresholds=frozen_spec.tone_thresholds,
+        preserve_lineart=frozen_spec.preserve_lineart,
     )
 
     back_art = None

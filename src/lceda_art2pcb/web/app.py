@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -34,11 +35,14 @@ from lceda_art2pcb.orchestrator import run_build_pipeline
 from lceda_art2pcb.pipeline import (
     analyze_image_complexity,
     audit_artwork_quality,
+    extract_dominant_palette,
     prepare_artwork,
     render_studio_layers,
+    segment_object_by_points,
     split_craft_layers,
     vectorize_artwork,
 )
+from lceda_art2pcb.pipeline.preprocess import _rasterize_polygon
 from lceda_art2pcb.plugins import get_plugin_registry_snapshot
 from lceda_art2pcb.rules.coupon_rules import auto_fix_spec, evaluate_preflight
 from lceda_art2pcb.stylize import (
@@ -100,6 +104,40 @@ class PreviewRequest(BaseModel):
     gold_tolerance: float = 28.0
     gold_add_mask_b64: str | None = None
     gold_erase_mask_b64: str | None = None
+    palette_k: int = 7
+    palette_map: list[str] | None = None
+    tone_thresholds: list[int] | None = None
+    preserve_lineart: bool = True
+
+
+class PaletteRequest(BaseModel):
+    front_path: str
+    width_mm: float = 100.0
+    height_mm: float = 56.0
+    shape: BoardShape = BoardShape.ROUNDED_RECT
+    corner_radius_mm: float = 2.0
+    palette_k: int = 7
+
+
+class SegmentPoint(BaseModel):
+    x: float
+    y: float
+    label: int = 1  # 1 = foreground include, 0 = background exclude
+
+
+class SegmentPointRequest(BaseModel):
+    front_path: str
+    width_mm: float = 100.0
+    height_mm: float = 56.0
+    shape: BoardShape = BoardShape.ROUNDED_RECT
+    corner_radius_mm: float = 2.0
+    points: list[SegmentPoint]
+
+
+def _encode_png_b64(img: Image.Image) -> str:
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def _decode_mask_b64(b64_data: str | None) -> np.ndarray | None:
@@ -305,6 +343,71 @@ def create_app() -> FastAPI:
             "complexity": asdict(comp),
         }
 
+    @app.post("/api/palette")
+    def api_palette(req: PaletteRequest) -> dict[str, Any]:
+        front_p = _resolve_safe_path(req.front_path)
+        board = BoardConfig(
+            width_mm=req.width_mm,
+            height_mm=req.height_mm,
+            shape=req.shape,
+            corner_radius_mm=req.corner_radius_mm,
+            free_coupon_mode=False,
+        )
+        art = prepare_artwork(front_p, board, ppmm=14.0)
+        safe_mask = _rasterize_polygon(
+            art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
+        )
+        pal = extract_dominant_palette(art.rgb, safe_mask, k=req.palette_k)
+        return {
+            "ok": True,
+            "k": pal.k,
+            "swatches": [asdict(s) for s in pal.swatches],
+            "default_materials": pal.default_materials,
+        }
+
+    @app.post("/api/segment/point")
+    def api_segment_point(req: SegmentPointRequest) -> dict[str, Any]:
+        front_p = _resolve_safe_path(req.front_path)
+        board = BoardConfig(
+            width_mm=req.width_mm,
+            height_mm=req.height_mm,
+            shape=req.shape,
+            corner_radius_mm=req.corner_radius_mm,
+            free_coupon_mode=False,
+        )
+        with _PIPELINE_LOCK:
+            art = prepare_artwork(front_p, board, ppmm=14.0)
+            safe_mask = _rasterize_polygon(
+                art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
+            )
+            pts = [(p.x, p.y, p.label) for p in req.points]
+            res = segment_object_by_points(art.rgb, pts, safe_mask=safe_mask)
+
+            # Build crisp glowing translucent gold RGBA selection overlay with bright contour
+            h, w = res.mask.shape
+            overlay = np.zeros((h, w, 4), dtype=np.uint8)
+            sel = res.mask > 127
+            overlay[sel] = np.array([235, 190, 72, 118], dtype=np.uint8)
+            if np.any(sel):
+                edge = cv2.subtract(
+                    cv2.dilate(res.mask, np.ones((5, 5), dtype=np.uint8)),
+                    cv2.erode(res.mask, np.ones((3, 3), dtype=np.uint8)),
+                )
+                overlay[edge > 0] = np.array([255, 224, 112, 245], dtype=np.uint8)
+
+            mask_b64 = _encode_png_b64(Image.fromarray(res.mask, mode="L"))
+            overlay_b64 = _encode_png_b64(Image.fromarray(overlay, mode="RGBA"))
+            gc.collect()
+
+        return {
+            "ok": True,
+            "backend": res.backend,
+            "iou": res.iou_score,
+            "coverage_ratio": res.coverage_ratio,
+            "mask_b64": mask_b64,
+            "overlay_b64": overlay_b64,
+        }
+
     @app.post("/api/preview")
     def api_preview(req: PreviewRequest) -> dict[str, Any]:
         front_p = _resolve_safe_path(req.front_path)
@@ -353,17 +456,28 @@ def create_app() -> FastAPI:
                     gold_tolerance=req.gold_tolerance,
                     gold_add_mask=add_mask,
                     gold_erase_mask=erase_mask,
+                    palette_k=req.palette_k,
+                    palette_map=req.palette_map,
+                    tone_thresholds=req.tone_thresholds,
+                    preserve_lineart=req.preserve_lineart,
                 )
 
                 back_art = None
                 masks_b = None
                 if back_p is not None:
                     back_art = prepare_artwork(back_p, spec.board, ppmm=preview_ppmm)
+                    # Back side uses auto_gold unless classic global strategy is chosen
+                    back_strategy = (
+                        GoldStrategy.AUTO_GOLD
+                        if req.gold_strategy
+                        in (GoldStrategy.PALETTE_MAP, GoldStrategy.TONE_5_LEVEL)
+                        else req.gold_strategy
+                    )
                     masks_b = split_craft_layers(
                         back_art,
                         spec.preset_id,
                         min_feature_mm=spec.min_feature_mm,
-                        gold_strategy=req.gold_strategy,
+                        gold_strategy=back_strategy,
                     )
 
                 geom = vectorize_artwork(
@@ -446,6 +560,10 @@ def create_app() -> FastAPI:
             gold_tolerance=req.gold_tolerance,
             gold_add_mask_path=add_mask_path,
             gold_erase_mask_path=erase_mask_path,
+            palette_k=req.palette_k,
+            palette_map=req.palette_map,
+            tone_thresholds=req.tone_thresholds,
+            preserve_lineart=req.preserve_lineart,
         )
         with _PIPELINE_LOCK:
             try:

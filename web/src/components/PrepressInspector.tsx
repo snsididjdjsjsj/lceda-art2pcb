@@ -1,7 +1,24 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { RefreshCw, AlertTriangle, ChevronDown, ArrowLeftRight, Sparkles, Pipette, X } from 'lucide-react';
-import type { BoardShape, ComplexityReport, CraftPresetId, GoldStrategy } from '../types';
+import {
+  RefreshCw,
+  AlertTriangle,
+  ChevronDown,
+  ArrowLeftRight,
+  Sparkles,
+  Wand2,
+  X,
+  Loader2,
+  RotateCcw,
+} from 'lucide-react';
+import type {
+  BoardShape,
+  ComplexityReport,
+  CraftPresetId,
+  GoldStrategy,
+  PaletteSwatch,
+  PcbMaterial,
+} from '../types';
 
 interface PrepressInspectorProps {
   presetId: CraftPresetId;
@@ -15,6 +32,17 @@ interface PrepressInspectorProps {
   hasManualGoldEdits: boolean;
   onClearManualGoldEdits: () => void;
   onJumpTo2dGoldTools: () => void;
+  paletteK: number;
+  paletteSwatches: PaletteSwatch[];
+  paletteMap: PcbMaterial[];
+  paletteLoading: boolean;
+  onChangePaletteK: (k: number) => void;
+  onChangePaletteMaterial: (idx: number, mat: PcbMaterial) => void;
+  onResetPaletteMap: () => void;
+  toneThresholds: [number, number, number, number];
+  onChangeToneThresholds: (t: [number, number, number, number], commit?: boolean) => void;
+  preserveLineart: boolean;
+  onTogglePreserveLineart: (v: boolean) => void;
   widthMm: number;
   heightMm: number;
   thicknessMm: number;
@@ -60,6 +88,20 @@ const GOLD_STRATEGIES: { id: GoldStrategy; label: string }[] = [
   { id: 'none', label: '纯黑白无金' },
 ];
 
+const PCB_MATERIALS: { id: PcbMaterial; short: string; title: string; swatch: string }[] = [
+  { id: 'black', short: '黑', title: '无铜黑油（最深哑黑）', swatch: '#111215' },
+  { id: 'copper_black', short: '铜', title: '盖铜黑油（微浮雕暗纹）', swatch: '#2D303A' },
+  { id: 'bare_fr4', short: '基', title: '裸 FR-4 基材开窗', swatch: '#7B7048' },
+  { id: 'gold', short: '金', title: '沉金露铜（镜面真金）', swatch: '#D4AF37' },
+  { id: 'white', short: '白', title: '白色丝印油墨', swatch: '#F4F3EE' },
+];
+
+const FIVE_TONE_PRESETS: { label: string; thresholds: [number, number, number, number] }[] = [
+  { label: '经典五阶', thresholds: [52, 108, 152, 198] },
+  { label: '黑金高反差', thresholds: [76, 118, 134, 186] },
+  { label: '重浮雕暗纹', thresholds: [38, 128, 148, 206] },
+];
+
 const THICKNESS_OPTIONS = [0.8, 1.0, 1.2, 1.6];
 
 export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
@@ -74,6 +116,17 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
   hasManualGoldEdits,
   onClearManualGoldEdits,
   onJumpTo2dGoldTools,
+  paletteK,
+  paletteSwatches,
+  paletteMap,
+  paletteLoading,
+  onChangePaletteK,
+  onChangePaletteMaterial,
+  onResetPaletteMap,
+  toneThresholds,
+  onChangeToneThresholds,
+  preserveLineart,
+  onTogglePreserveLineart,
   widthMm,
   heightMm,
   thicknessMm,
@@ -183,83 +236,353 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
             })}
           </div>
 
-          {/* 1B. ENIG Gold Placement Strategy (only visible in black_gold_enig!) */}
+          {/* 1B. ENIG Gold & Physical Layer Assignment Studio (black_gold_enig only) */}
           {presetId === 'black_gold_enig' && (
-            <div className="mt-4 space-y-2.5 border-t border-[#26262B] pt-4">
+            <div className="mt-4 space-y-3 border-t border-[#26262B] pt-4">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-[#8E8E98]">沉金裁定策略</span>
+                <span className="text-[12px] font-medium text-[#8E8E98]">分层与沉金模式</span>
                 <button
                   type="button"
                   onClick={onJumpTo2dGoldTools}
-                  className="flex cursor-pointer items-center gap-1 text-[12px] text-[#A1A1AA] hover:text-[#F2F2F5]"
+                  className="flex cursor-pointer items-center gap-1 rounded-md border border-[#303039] bg-[#141417] px-2 py-0.5 text-[12px] text-[#D4D4DC] hover:border-[#4A4A55] hover:text-white"
                 >
-                  <Pipette className="h-3 w-3" />
-                  <span>2D 指哪镀哪 →</span>
+                  <Wand2 className="h-3 w-3" />
+                  <span>2D 智能选物</span>
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5">
-                {GOLD_STRATEGIES.map((g) => {
-                  const active = !goldTargetRgb && goldStrategy === g.id;
-                  return (
-                    <button
-                      key={g.id}
-                      type="button"
-                      onClick={() => onSelectGoldStrategy(g.id)}
-                      className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-[12px] transition-colors ${
-                        active
-                          ? 'border-[#52525E] bg-[#26262D] font-medium text-[#F2F2F5]'
-                          : 'border-[#2A2A32] bg-[#141417] text-[#A1A1AA] hover:border-[#3E3E48] hover:text-[#F2F2F5]'
-                      }`}
-                    >
-                      {g.label}
-                    </button>
-                  );
-                })}
+              {/* 3-Tab Mode Switcher: 智能 / 色板 / 五阶 */}
+              <div className="grid grid-cols-3 rounded-lg border border-[#2A2A32] bg-[#121214] p-0.5">
+                {(
+                  [
+                    {
+                      id: 'smart',
+                      label: '智能预设',
+                      active:
+                        goldStrategy !== 'palette_map' && goldStrategy !== 'tone_5_level',
+                      onClick: () =>
+                        onSelectGoldStrategy(
+                          goldStrategy === 'palette_map' || goldStrategy === 'tone_5_level'
+                            ? 'auto_gold'
+                            : goldStrategy
+                        ),
+                    },
+                    {
+                      id: 'palette',
+                      label: '主色调色板',
+                      active: goldStrategy === 'palette_map',
+                      onClick: () => onSelectGoldStrategy('palette_map'),
+                    },
+                    {
+                      id: 'tone5',
+                      label: '五阶物理',
+                      active: goldStrategy === 'tone_5_level',
+                      onClick: () => onSelectGoldStrategy('tone_5_level'),
+                    },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={t.onClick}
+                    className={`cursor-pointer rounded-md py-1.5 text-[12px] transition-colors ${
+                      t.active
+                        ? 'bg-[#282830] font-medium text-[#F2F2F5]'
+                        : 'text-[#8E8E98] hover:text-[#D4D4DC]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
               </div>
 
-              {goldTargetRgb && (
-                <div className="rounded-lg border border-[#34343D] bg-[#141417] p-2.5">
-                  <div className="flex items-center justify-between text-[12px]">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="h-3.5 w-3.5 rounded-sm border border-white/20"
-                        style={{
-                          backgroundColor: `rgb(${goldTargetRgb[0]}, ${goldTargetRgb[1]}, ${goldTargetRgb[2]})`,
-                        }}
-                      />
-                      <span className="text-[#D4D4DC]">吸管选色转金</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onClearGoldTarget}
-                      title="清除吸管选色"
-                      className="cursor-pointer rounded p-0.5 text-[#8E8E98] hover:text-white"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+              {/* TAB 1: Smart Presets */}
+              {goldStrategy !== 'palette_map' && goldStrategy !== 'tone_5_level' && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {GOLD_STRATEGIES.map((g) => {
+                      const active = !goldTargetRgb && goldStrategy === g.id;
+                      return (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={() => onSelectGoldStrategy(g.id)}
+                          className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-[12px] transition-colors ${
+                            active
+                              ? 'border-[#52525E] bg-[#26262D] font-medium text-[#F2F2F5]'
+                              : 'border-[#2A2A32] bg-[#141417] text-[#A1A1AA] hover:border-[#3E3E48] hover:text-[#F2F2F5]'
+                          }`}
+                        >
+                          {g.label}
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="mt-2 flex items-center gap-2">
-                    <span className="text-[12px] text-[#8E8E98]">容差</span>
-                    <input
-                      type="range"
-                      min={10}
-                      max={65}
-                      step={1}
-                      value={goldTolerance}
-                      onChange={(e) => onChangeGoldTolerance(Number(e.target.value))}
-                      className="studio-range flex-1"
-                    />
-                    <span className="w-6 text-right font-mono text-[12px] tabular-nums text-[#D4D4DC]">
-                      {goldTolerance}
-                    </span>
+
+                  {goldTargetRgb && (
+                    <div className="rounded-lg border border-[#34343D] bg-[#141417] p-2.5">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-3.5 w-3.5 rounded-sm border border-white/20"
+                            style={{
+                              backgroundColor: `rgb(${goldTargetRgb[0]}, ${goldTargetRgb[1]}, ${goldTargetRgb[2]})`,
+                            }}
+                          />
+                          <span className="text-[#D4D4DC]">吸管选色转金</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={onClearGoldTarget}
+                          title="清除吸管选色"
+                          className="cursor-pointer rounded p-0.5 text-[#8E8E98] hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <span className="text-[12px] text-[#8E8E98]">容差</span>
+                        <input
+                          type="range"
+                          min={10}
+                          max={65}
+                          step={1}
+                          value={goldTolerance}
+                          onChange={(e) => onChangeGoldTolerance(Number(e.target.value))}
+                          className="studio-range flex-1"
+                        />
+                        <span className="w-6 text-right font-mono text-[12px] tabular-nums text-[#D4D4DC]">
+                          {goldTolerance}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 2: HueForge / quantette CIE Lab Dominant Palette Material Remapper */}
+              {goldStrategy === 'palette_map' && (
+                <div className="space-y-2.5 rounded-lg border border-[#2A2A32] bg-[#141417] p-3">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[#8E8E98]">色块</span>
+                      {[6, 7, 8].map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => onChangePaletteK(k)}
+                          className={`cursor-pointer rounded px-1.5 py-0.5 font-mono text-[11px] ${
+                            paletteK === k
+                              ? 'bg-[#2C2C34] font-medium text-[#F2F2F5]'
+                              : 'text-[#7E7E88] hover:text-[#D4D4DC]'
+                          }`}
+                        >
+                          {k}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="flex cursor-pointer items-center gap-1 text-[11px] text-[#A1A1AA]">
+                        <input
+                          type="checkbox"
+                          checked={preserveLineart}
+                          onChange={(e) => onTogglePreserveLineart(e.target.checked)}
+                          className="accent-[#F2F2F5]"
+                        />
+                        <span>保留线稿</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={onResetPaletteMap}
+                        title="恢复智能建议配色"
+                        className="cursor-pointer rounded p-1 text-[#8E8E98] hover:bg-[#23232A] hover:text-white"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {paletteLoading ? (
+                    <div className="flex items-center justify-center gap-2 py-6 text-[12px] text-[#8E8E98]">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>正在聚类提取 CIE Lab 主色…</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {paletteSwatches.map((sw, idx) => {
+                        const curMat = paletteMap[idx] || sw.default_material;
+                        return (
+                          <div
+                            key={sw.index}
+                            className="flex items-center justify-between gap-2 rounded-md bg-[#1A1A1F] px-2 py-1.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className="h-4 w-4 shrink-0 rounded-[4px] border border-white/20 shadow-inner"
+                                style={{ backgroundColor: sw.hex }}
+                                title={`${sw.hex} · 占比 ${(sw.ratio * 100).toFixed(1)}%`}
+                              />
+                              <span className="font-mono text-[11px] tabular-nums text-[#8E8E98]">
+                                {Math.max(1, Math.round(sw.ratio * 100))}%
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              {PCB_MATERIALS.map((m) => {
+                                const on = curMat === m.id;
+                                return (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    title={m.title}
+                                    onClick={() => onChangePaletteMaterial(idx, m.id)}
+                                    className={`flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[11px] transition-all ${
+                                      on
+                                        ? 'ring-1 ring-[#F2F2F5] font-semibold text-white'
+                                        : 'opacity-55 hover:opacity-100'
+                                    }`}
+                                    style={{
+                                      backgroundColor: m.swatch,
+                                      color:
+                                        m.id === 'white' || m.id === 'gold' ? '#141416' : '#F2F2F5',
+                                    }}
+                                  >
+                                    {m.short}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 3: rei512/img2pcb 5-Tone Physical PCB Luminance Stackup */}
+              {goldStrategy === 'tone_5_level' && (
+                <div className="space-y-3 rounded-lg border border-[#2A2A32] bg-[#141417] p-3">
+                  {/* Visual 5-Tone Real PCB Material Proportion Bar */}
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#8E8E98]">
+                      <span>5 阶物理色阶（无铜黑→铜暗→基材→沉金→白油）</span>
+                    </div>
+                    <div className="flex h-5 w-full overflow-hidden rounded-md border border-[#32323B]">
+                      {[
+                        { w: toneThresholds[0], bg: '#111215', label: '无铜黑油' },
+                        {
+                          w: Math.max(2, toneThresholds[1] - toneThresholds[0]),
+                          bg: '#2A2E38',
+                          label: '盖铜黑油',
+                        },
+                        {
+                          w: Math.max(2, toneThresholds[2] - toneThresholds[1]),
+                          bg: '#7B7048',
+                          label: '裸 FR-4',
+                        },
+                        {
+                          w: Math.max(2, toneThresholds[3] - toneThresholds[2]),
+                          bg: '#D4AF37',
+                          label: '沉金露铜',
+                        },
+                        {
+                          w: Math.max(2, 255 - toneThresholds[3]),
+                          bg: '#F4F3EE',
+                          label: '白色丝印',
+                        },
+                      ].map((seg) => (
+                        <div
+                          key={seg.label}
+                          title={seg.label}
+                          style={{
+                            width: `${(seg.w / 255) * 100}%`,
+                            backgroundColor: seg.bg,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 4 Ordered Luminance Cut Sliders */}
+                  <div className="space-y-2">
+                    {(
+                      [
+                        { idx: 0, label: '无铜黑 / 盖铜暗', min: 10, max: toneThresholds[1] - 6 },
+                        {
+                          idx: 1,
+                          label: '盖铜暗 / 裸基材',
+                          min: toneThresholds[0] + 6,
+                          max: toneThresholds[2] - 6,
+                        },
+                        {
+                          idx: 2,
+                          label: '裸基材 / 沉金',
+                          min: toneThresholds[1] + 6,
+                          max: toneThresholds[3] - 6,
+                        },
+                        {
+                          idx: 3,
+                          label: '沉金 / 白色丝印',
+                          min: toneThresholds[2] + 6,
+                          max: 245,
+                        },
+                      ] as const
+                    ).map((row) => (
+                      <div key={row.idx} className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-[#A1A1AA]">{row.label}</span>
+                          <span className="font-mono tabular-nums text-[#D4D4DC]">
+                            {toneThresholds[row.idx]}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={row.min}
+                          max={row.max}
+                          value={toneThresholds[row.idx]}
+                          onChange={(e) => {
+                            const next: [number, number, number, number] = [...toneThresholds];
+                            next[row.idx] = Number(e.target.value);
+                            onChangeToneThresholds(next, false);
+                          }}
+                          onPointerUp={() => onChangeToneThresholds(toneThresholds, true)}
+                          onKeyUp={() => onChangeToneThresholds(toneThresholds, true)}
+                          className="studio-range w-full"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Quick 5-Tone Recipes + Lineart Guard */}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[#26262B] pt-2.5">
+                    <div className="flex items-center gap-1">
+                      {FIVE_TONE_PRESETS.map((pr) => (
+                        <button
+                          key={pr.label}
+                          type="button"
+                          onClick={() => onChangeToneThresholds(pr.thresholds, true)}
+                          className="cursor-pointer rounded border border-[#2F2F37] bg-[#1A1A1F] px-2 py-0.5 text-[11px] text-[#A1A1AA] hover:border-[#4A4A55] hover:text-[#F2F2F5]"
+                        >
+                          {pr.label}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-1 text-[11px] text-[#A1A1AA]">
+                      <input
+                        type="checkbox"
+                        checked={preserveLineart}
+                        onChange={(e) => onTogglePreserveLineart(e.target.checked)}
+                        className="accent-[#F2F2F5]"
+                      />
+                      <span>线稿</span>
+                    </label>
                   </div>
                 </div>
               )}
 
               {hasManualGoldEdits && (
                 <div className="flex items-center justify-between rounded-md bg-[#141417] px-2.5 py-1.5 text-[12px] text-[#A1A1AA]">
-                  <span>已应用 2D 手绘沉金修正</span>
+                  <span>已叠加 2D 选物/手绘沉金</span>
                   <button
                     type="button"
                     onClick={onClearManualGoldEdits}

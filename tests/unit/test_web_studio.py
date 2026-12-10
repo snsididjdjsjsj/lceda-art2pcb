@@ -184,3 +184,83 @@ def test_gold_strategies_eyedropper_and_brush_overrides(tmp_path: Path) -> None:
         gold_erase_mask=np.full((h, w), 255, dtype=np.uint8),
     )
     assert m_erased.dfm_stats.gold_ratio == 0.0
+
+
+def test_palette_remapper_five_tone_stackup_and_mobilesam_api(tmp_path: Path) -> None:
+    import numpy as np
+
+    from lceda_art2pcb.domain.models import GoldStrategy
+
+    # 5 distinct vertical tonal/color bands (deep black, dark gray, mid olive, vibrant pink, white)
+    img = Image.new("RGB", (500, 300), (246, 246, 246))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 0, 99, 300), fill=(15, 15, 18))
+    draw.rectangle((100, 0, 199, 300), fill=(82, 82, 88))
+    draw.rectangle((200, 0, 299, 300), fill=(136, 132, 120))
+    draw.rectangle((300, 0, 399, 300), fill=(242, 76, 168))
+    src = tmp_path / "five_bands.png"
+    img.save(src)
+
+    board = BoardConfig(width_mm=80.0, height_mm=48.0, thickness_mm=1.6)
+    art = prepare_artwork(src, board, ppmm=10.0)
+
+    # 1) Palette K-Means material remapper
+    m_pal = split_craft_layers(
+        art,
+        CraftPresetId.BLACK_GOLD_ENIG,
+        gold_strategy=GoldStrategy.PALETTE_MAP,
+        palette_k=5,
+        palette_map=["black", "copper_black", "bare_fr4", "gold", "white"],
+        preserve_lineart=False,
+    )
+    assert m_pal.dfm_stats.detected_input_style == "palette_material_map"
+    assert m_pal.dfm_stats.gold_ratio > 0.08
+    assert m_pal.dfm_stats.white_ratio > 0.08
+    # Bare FR-4 band must have solder_mask_open=255 AND copper_mask=0!
+    bare_fr4 = (m_pal.solder_mask_open > 0) & (m_pal.copper_mask == 0)
+    assert int(np.count_nonzero(bare_fr4)) > 200
+
+    # 2) rei512/img2pcb 5-Tone physical PCB luminance stackup
+    m_5tone = split_craft_layers(
+        art,
+        CraftPresetId.BLACK_GOLD_ENIG,
+        gold_strategy=GoldStrategy.TONE_5_LEVEL,
+        tone_thresholds=[50, 105, 150, 200],
+        preserve_lineart=False,
+    )
+    assert m_5tone.dfm_stats.detected_input_style == "five_tone_physical_pcb"
+    assert m_5tone.dfm_stats.gold_ratio > 0.05
+    assert m_5tone.dfm_stats.white_ratio > 0.08
+    assert int(np.count_nonzero((m_5tone.solder_mask_open > 0) & (m_5tone.copper_mask == 0))) > 200
+
+    # 3) FastAPI /api/palette + /api/segment/point (MobileSAM ONNX!)
+    app = create_app()
+    client = TestClient(app)
+
+    r_pal = client.post(
+        "/api/palette",
+        json={"front_path": str(src), "width_mm": 80.0, "height_mm": 48.0, "palette_k": 5},
+    )
+    assert r_pal.status_code == 200
+    pal_body = r_pal.json()
+    assert pal_body["ok"] is True
+    assert len(pal_body["swatches"]) == 5
+    assert len(pal_body["default_materials"]) == 5
+
+    # Click inside the vibrant pink band (x=0.70, y=0.50)
+    r_seg = client.post(
+        "/api/segment/point",
+        json={
+            "front_path": str(src),
+            "width_mm": 80.0,
+            "height_mm": 48.0,
+            "points": [{"x": 0.70, "y": 0.50, "label": 1}],
+        },
+    )
+    assert r_seg.status_code == 200
+    seg_body = r_seg.json()
+    assert seg_body["ok"] is True
+    assert seg_body["backend"] in ("mobilesam_onnx", "fallback_lab_region")
+    assert seg_body["coverage_ratio"] > 0.05
+    assert seg_body["mask_b64"].startswith("data:image/png;base64,")
+    assert seg_body["overlay_b64"].startswith("data:image/png;base64,")

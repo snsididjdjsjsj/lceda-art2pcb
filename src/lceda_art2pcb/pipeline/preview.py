@@ -157,8 +157,9 @@ def _render_single_side(
         copper_under_mask = np.array([247, 248, 250], dtype=np.uint8)
         silk_color = np.array([22, 26, 32], dtype=np.uint8)
     else:
-        base_substrate = np.array([14, 16, 19], dtype=np.uint8)
-        copper_under_mask = np.array([16, 18, 22], dtype=np.uint8)
+        # True 5-tone physical PCB contrast: no-copper black vs elevated copper-backed dark relief
+        base_substrate = np.array([12, 13, 16], dtype=np.uint8)
+        copper_under_mask = np.array([34, 37, 44], dtype=np.uint8)
         silk_color = np.array([248, 247, 242], dtype=np.uint8)
 
     img = np.zeros((height_px, width_px, 3), dtype=np.uint8)
@@ -328,14 +329,28 @@ def _render_side_layers_rgba(
     is_white_mask = preset_id == CraftPresetId.WHITE_COLOR_SILK
     if is_white_mask:
         base_substrate = np.array([240, 242, 245], dtype=np.uint8)
+        copper_under_mask = np.array([246, 248, 250], dtype=np.uint8)
         silk_color = np.array([22, 24, 28], dtype=np.uint8)
     else:
-        base_substrate = np.array([18, 19, 22], dtype=np.uint8)
+        # Distinct 5-tone physical PCB tones:
+        # 1) no-copper matte black (#0D0E11) vs 2) copper-backed satin dark relief (#24272F)
+        base_substrate = np.array([13, 14, 17], dtype=np.uint8)
+        copper_under_mask = np.array([36, 39, 47], dtype=np.uint8)
         silk_color = np.array([246, 245, 240], dtype=np.uint8)
 
-    # Layer 1: Substrate / solder mask (opaque board body)
+    # Layer 1: Substrate / solder mask (opaque board body with real copper-under-mask relief!)
     substrate_rgb = np.zeros((height_px, width_px, 3), dtype=np.uint8)
     substrate_rgb[:, :] = base_substrate
+    if not is_white_mask:
+        # Only reveal subtle copper-black relief when copper doesn't cover 98% of the whole board
+        # (so classic full-copper designs keep deep obsidian matte black while 5-tone/palette pop!)
+        board_area = max(1, int(np.count_nonzero(board_mask)))
+        copper_cov = int(np.count_nonzero(cv2.bitwise_and(copper_mask, board_mask))) / board_area
+        if copper_cov < 0.90:
+            substrate_rgb[copper_mask > 0] = copper_under_mask
+    else:
+        substrate_rgb[copper_mask > 0] = copper_under_mask
+
     if color_rgb is not None:
         resized_color = cv2.resize(
             color_rgb, (width_px, height_px), interpolation=cv2.INTER_LANCZOS4
@@ -344,7 +359,7 @@ def _render_side_layers_rgba(
             resized_color = np.ascontiguousarray(resized_color[:, ::-1, :])
         substrate_rgb[board_mask > 0] = resized_color[board_mask > 0]
 
-    # Layer 2: Exposed ENIG gold or bare FR-4 translucent window
+    # Layer 2: Exposed ENIG gold or bare FR-4 window
     gold_tex = _make_enig_gold_texture(height_px, width_px)
     exposed_gold = cv2.bitwise_and(cv2.bitwise_and(copper_mask, solder_open), board_mask)
     bare_fr4 = cv2.bitwise_and(
@@ -356,6 +371,10 @@ def _render_side_layers_rgba(
     gold_alpha = exposed_gold.copy()
     if preset_id == CraftPresetId.CYBER_TRANSLUCENT:
         gold_rgb[bare_fr4 > 0] = np.array([248, 210, 110], dtype=np.uint8)
+        gold_alpha = cv2.bitwise_or(gold_alpha, bare_fr4)
+    elif np.any(bare_fr4 > 0):
+        # Realistic matte olive-amber bare FR-4 fiberglass window for 5-tone physical PCB art
+        gold_rgb[bare_fr4 > 0] = np.array([124, 112, 72], dtype=np.uint8)
         gold_alpha = cv2.bitwise_or(gold_alpha, bare_fr4)
 
     # Layer 3: Silkscreen
@@ -371,26 +390,27 @@ def _render_side_layers_rgba(
     if preset_id == CraftPresetId.CYBER_TRANSLUCENT:
         comp_rgb[bare_fr4 > 0] = np.array([248, 210, 110], dtype=np.uint8)
     else:
-        comp_rgb[bare_fr4 > 0] = np.array([154, 146, 108], dtype=np.uint8)
+        comp_rgb[bare_fr4 > 0] = np.array([124, 112, 72], dtype=np.uint8)
     comp_rgb[printable_silk > 0] = silk_color
 
-    # Physical PBR Maps for Three.js MeshPhysicalMaterial
-    metal_map = np.full((height_px, width_px), 12, dtype=np.uint8)
+    # Physical PBR Maps for Three.js MeshPhysicalMaterial (5 genuine physical surfaces!)
+    metal_map = np.full((height_px, width_px), 8, dtype=np.uint8)
+    metal_map[copper_mask > 0] = 24 if not is_white_mask else 8
     metal_map[exposed_gold > 0] = 250
     metal_map[printable_silk > 0] = 0
     metal_map[bare_fr4 > 0] = 0
 
-    rough_map = np.full((height_px, width_px), 192 if not is_white_mask else 150, dtype=np.uint8)
-    rough_map[copper_mask > 0] = 178 if not is_white_mask else 142
-    rough_map[exposed_gold > 0] = 44  # mirror-brushed ENIG gold
-    rough_map[printable_silk > 0] = 138  # satin screen-printed ink
-    rough_map[bare_fr4 > 0] = 128
+    rough_map = np.full((height_px, width_px), 208 if not is_white_mask else 150, dtype=np.uint8)
+    rough_map[copper_mask > 0] = 148 if not is_white_mask else 142
+    rough_map[exposed_gold > 0] = 42  # mirror-brushed ENIG gold
+    rough_map[printable_silk > 0] = 136  # satin screen-printed ink
+    rough_map[bare_fr4 > 0] = 205 if preset_id != CraftPresetId.CYBER_TRANSLUCENT else 120
 
-    bump_map = np.full((height_px, width_px), 90, dtype=np.uint8)
-    bump_map[copper_mask > 0] = 132  # subtle copper relief under solder mask
-    bump_map[exposed_gold > 0] = 152
-    bump_map[bare_fr4 > 0] = 30  # recessed window
-    bump_map[printable_silk > 0] = 225  # raised silkscreen ink
+    bump_map = np.full((height_px, width_px), 70, dtype=np.uint8)
+    bump_map[copper_mask > 0] = 144  # tactile copper foil relief under solder mask
+    bump_map[exposed_gold > 0] = 166
+    bump_map[bare_fr4 > 0] = 26  # recessed bare FR-4 opening
+    bump_map[printable_silk > 0] = 232  # raised white silkscreen ink
 
     emissive_rgb = np.zeros((height_px, width_px, 3), dtype=np.uint8)
     if preset_id == CraftPresetId.CYBER_TRANSLUCENT:

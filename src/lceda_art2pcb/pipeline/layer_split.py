@@ -1340,19 +1340,21 @@ def _apply_gold_strategy_and_overrides(
     else:
         gold = masks.solder_mask_open.copy()
 
-    # Apply interactive 2D brush additions (ink-aware so gold respects crisp black outlines)
+    # Apply interactive 2D brush / MobileSAM additions (ensuring copper+open for real ENIG gold!)
     if gold_add_mask is not None and np.any(gold_add_mask > 0):
         add_r = cv2.resize(gold_add_mask, (w, h), interpolation=cv2.INTER_NEAREST)
         add_bin = ((add_r > 127) & (safe_mask > 0)).astype(np.uint8) * 255
         add_ink_aware = cv2.bitwise_and(add_bin, cv2.bitwise_not(black_mask))
-        # If user intentionally brushed over a solid black area, allow direct gold fill there too
+        # If user intentionally selected a solid black object (e.g. MobileSAM), plate it gold
         if int(np.count_nonzero(add_ink_aware)) < int(np.count_nonzero(add_bin)) * 0.25:
             gold = cv2.bitwise_or(gold, add_bin)
+            masks.copper_mask = cv2.bitwise_or(masks.copper_mask, add_bin)
             black_mask = cv2.bitwise_and(black_mask, cv2.bitwise_not(add_bin))
         else:
             gold = cv2.bitwise_or(gold, add_ink_aware)
+            masks.copper_mask = cv2.bitwise_or(masks.copper_mask, add_ink_aware)
 
-    # Apply interactive 2D eraser subtractions
+    # Apply interactive 2D eraser / MobileSAM subtractions
     if gold_erase_mask is not None and np.any(gold_erase_mask > 0):
         er_r = cv2.resize(gold_erase_mask, (w, h), interpolation=cv2.INTER_NEAREST)
         er_bin = (er_r > 127).astype(np.uint8) * 255
@@ -1361,6 +1363,7 @@ def _apply_gold_strategy_and_overrides(
     # Keep industrial frame clean if FRAME_ONLY was chosen (carve black under frame)
     if gold_strategy == GoldStrategy.FRAME_ONLY:
         black_mask = cv2.bitwise_and(black_mask, cv2.bitwise_not(gold))
+        masks.copper_mask = cv2.bitwise_or(masks.copper_mask, gold)
 
     gold = cv2.bitwise_and(gold, safe_mask)
     silk = cv2.bitwise_and(safe_mask, cv2.bitwise_not(cv2.bitwise_or(black_mask, gold)))
@@ -1369,12 +1372,106 @@ def _apply_gold_strategy_and_overrides(
 
     masks.solder_mask_open = gold
     masks.silkscreen_mask = silk
-    masks.dfm_stats.gold_ratio = round(float(np.count_nonzero(gold)) / total_safe, 4)
+    exposed_gold = cv2.bitwise_and(masks.copper_mask, gold)
+    masks.dfm_stats.gold_ratio = round(float(np.count_nonzero(exposed_gold)) / total_safe, 4)
     masks.dfm_stats.white_ratio = round(float(np.count_nonzero(silk)) / total_safe, 4)
     masks.dfm_stats.black_ratio = round(
         max(0.0, 1.0 - masks.dfm_stats.gold_ratio - masks.dfm_stats.white_ratio), 4
     )
     return masks
+
+
+def _split_palette_or_five_tone(
+    art: PreparedArtwork,
+    safe_mask: np.ndarray,
+    *,
+    gold_strategy: GoldStrategy,
+    min_feature_mm: float,
+    palette_k: int,
+    palette_map: list[str] | None,
+    tone_thresholds: list[int] | None,
+    preserve_lineart: bool,
+    gold_add_mask: np.ndarray | None,
+    gold_erase_mask: np.ndarray | None,
+) -> CraftMasks:
+    """Fast deterministic Lab palette remapper or img2pcb 5-tone physical stackup."""
+    from lceda_art2pcb.pipeline.palette_quantizer import (
+        split_by_five_tone_luminance,
+        split_by_palette_map,
+    )
+
+    total_safe = max(1, int(np.count_nonzero(safe_mask)))
+    h, w = safe_mask.shape
+    neural_ink = None
+    backend = "palette:cie_lab_kmeans"
+    if preserve_lineart:
+        neural_ink, _, ink_backend = _get_cached_neural_lineart(art.rgb, art.ppmm)
+        backend = f"{gold_strategy.value}+{ink_backend}"
+    else:
+        backend = f"{gold_strategy.value}:pure"
+
+    if gold_strategy == GoldStrategy.PALETTE_MAP:
+        copper, solder_open, silk, _ = split_by_palette_map(
+            art,
+            safe_mask,
+            palette_k=palette_k,
+            palette_map=palette_map,
+            min_feature_mm=min_feature_mm,
+            neural_ink=neural_ink,
+            preserve_lineart=preserve_lineart,
+        )
+        style_tag = "palette_material_map"
+    else:
+        copper, solder_open, silk = split_by_five_tone_luminance(
+            art,
+            safe_mask,
+            tone_thresholds=tone_thresholds,
+            min_feature_mm=min_feature_mm,
+            neural_ink=neural_ink,
+            preserve_lineart=preserve_lineart,
+        )
+        style_tag = "five_tone_physical_pcb"
+
+    # Support MobileSAM click-to-segment and 2D brush/eraser overrides seamlessly!
+    if gold_add_mask is not None and np.any(gold_add_mask > 0):
+        add_r = cv2.resize(gold_add_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        add_bin = ((add_r > 127) & (safe_mask > 0)).astype(np.uint8) * 255
+        if preserve_lineart and neural_ink is not None:
+            ink_aware = cv2.bitwise_and(add_bin, cv2.bitwise_not(neural_ink))
+            eff_add = (
+                ink_aware
+                if int(np.count_nonzero(ink_aware)) >= int(np.count_nonzero(add_bin)) * 0.25
+                else add_bin
+            )
+        else:
+            eff_add = add_bin
+        copper = cv2.bitwise_or(copper, eff_add)
+        solder_open = cv2.bitwise_or(solder_open, eff_add)
+        silk = cv2.bitwise_and(silk, cv2.bitwise_not(eff_add))
+
+    if gold_erase_mask is not None and np.any(gold_erase_mask > 0):
+        er_r = cv2.resize(gold_erase_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        er_bin = ((er_r > 127) & (safe_mask > 0)).astype(np.uint8) * 255
+        solder_open = cv2.bitwise_and(solder_open, cv2.bitwise_not(er_bin))
+
+    exposed_gold = cv2.bitwise_and(copper, solder_open)
+    gold_ratio = round(float(np.count_nonzero(exposed_gold)) / total_safe, 4)
+    white_ratio = round(float(np.count_nonzero(silk)) / total_safe, 4)
+    return CraftMasks(
+        preset_id=CraftPresetId.BLACK_GOLD_ENIG,
+        copper_mask=copper,
+        solder_mask_open=solder_open,
+        silkscreen_mask=silk,
+        color_silk_rgb=None,
+        dfm_stats=DfmCleanupStats(
+            min_feature_mm=min_feature_mm,
+            detected_input_style=style_tag,
+            lineart_backend=backend,
+            gold_ratio=gold_ratio,
+            white_ratio=white_ratio,
+            black_ratio=round(max(0.0, 1.0 - gold_ratio - white_ratio), 4),
+        ),
+    )
 
 
 def split_craft_layers(
@@ -1387,12 +1484,29 @@ def split_craft_layers(
     gold_tolerance: float = 28.0,
     gold_add_mask: np.ndarray | None = None,
     gold_erase_mask: np.ndarray | None = None,
+    palette_k: int = 7,
+    palette_map: list[str] | None = None,
+    tone_thresholds: list[int] | None = None,
+    preserve_lineart: bool = True,
 ) -> CraftMasks:
     """Dispatch artwork to the selected v6 physical-DFM PCB layer-splitting engine."""
     safe_mask = _rasterize_polygon(
         art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
     )
     if preset_id == CraftPresetId.BLACK_GOLD_ENIG:
+        if gold_strategy in (GoldStrategy.PALETTE_MAP, GoldStrategy.TONE_5_LEVEL):
+            return _split_palette_or_five_tone(
+                art,
+                safe_mask,
+                gold_strategy=gold_strategy,
+                min_feature_mm=min_feature_mm,
+                palette_k=palette_k,
+                palette_map=palette_map,
+                tone_thresholds=tone_thresholds,
+                preserve_lineart=preserve_lineart,
+                gold_add_mask=gold_add_mask,
+                gold_erase_mask=gold_erase_mask,
+            )
         base = _split_black_gold_enig(art, safe_mask, min_feature_mm)
         has_custom = (
             gold_strategy != GoldStrategy.AUTO_GOLD
