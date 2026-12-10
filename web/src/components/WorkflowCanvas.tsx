@@ -14,894 +14,1057 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { motion, AnimatePresence } from 'motion/react';
 import {
-  Image as ImageIcon,
-  Wand2,
-  Layers,
-  Sliders,
   Play,
   Plus,
-  Copy,
-  Check,
   Sparkles,
-  X,
-  RotateCcw,
-  Cpu,
+  Download,
   Upload,
+  Cpu,
+  Trash2,
+  Loader2,
+  ArrowUpRight,
+  Wand2,
+  CheckCircle2,
+  AlertCircle,
+  Radio,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
-  BoardShape,
+  BuildResponse,
   CraftPresetId,
   GeometrySummary,
   LayerUrls,
-  StylizeResponse,
 } from '../types';
 
-interface WorkflowCanvasProps {
-  presetId: CraftPresetId;
-  onSelectPreset: (p: CraftPresetId) => void;
-  widthMm: number;
-  heightMm: number;
-  thicknessMm: number;
-  minFeatureMm: number;
-  shape: BoardShape;
-  addHole: boolean;
-  showOrderId: boolean;
-  onChangeShape: (s: BoardShape) => void;
-  onChangeAddHole: (v: boolean) => void;
-  onToggleOrderId: () => void;
-  layers: LayerUrls;
-  frontLabel: string;
-  auditScore: number;
-  summary: GeometrySummary | null;
-  isRendering: boolean;
-  comfyOnline: boolean;
-  onUploadFile: (side: 'front' | 'back', file: File) => Promise<void>;
-  onRunPreview: () => Promise<void> | void;
-  onRunBuild: () => void;
-  onCompilePrompt: (
-    subject: string,
-    syntax: 'novelai_v5' | 'natural',
-    mode: 'generate' | 'edit'
-  ) => Promise<StylizeResponse | null>;
+type PortType = 'image' | 'mask' | 'stack' | 'hardware' | 'board' | 'pcb';
+
+interface PortSpec {
+  id: string;
+  label: string;
+  port_type: PortType;
+  required?: boolean;
 }
 
-interface StudioNodeData extends Record<string, unknown> {
-  kind: 'input' | 'ai' | 'craft' | 'mech' | 'output' | 'addon';
+interface CatalogEntry {
+  type: string;
+  category: string;
+  category_label: string;
   title: string;
-  subtitle?: string;
-  badge?: string;
-  pulsing?: boolean;
-  enabled?: boolean;
-  comfyOnline?: boolean;
-  thumb?: string;
-  backThumb?: string;
-  presetId?: CraftPresetId;
-  widthMm?: number;
-  heightMm?: number;
-  thicknessMm?: number;
-  minFeatureMm?: number;
-  shape?: BoardShape;
-  addHole?: boolean;
-  showOrderId?: boolean;
-  auditScore?: number;
-  vertices?: number;
-  onTriggerUpload?: (side: 'front' | 'back') => void;
-  onSelectPreset?: (p: CraftPresetId) => void;
-  onToggleEnabled?: () => void;
-  onOpenAiModal?: () => void;
-  onChangeShape?: (s: BoardShape) => void;
-  onChangeAddHole?: (v: boolean) => void;
-  onToggleOrderId?: () => void;
-  onRunPreview?: () => void;
-  onRunBuild?: () => void;
-  onRemoveSelf?: () => void;
+  description: string;
+  inputs: PortSpec[];
+  outputs: PortSpec[];
+  default_params: Record<string, unknown>;
 }
 
-const CRAFT_OPTIONS: { id: CraftPresetId; label: string }[] = [
-  { id: 'black_gold_enig', label: '黑金沉金' },
-  { id: 'white_color_silk', label: '白油彩印' },
-  { id: 'cyber_translucent', label: '0.8 透光' },
-  { id: 'halftone_retro', label: '沉金半调' },
-];
+interface WireGraphNode {
+  id: string;
+  type: string;
+  label?: string | null;
+  position: { x: number; y: number };
+  params: Record<string, unknown>;
+}
 
-const StudioFlowNode = memo(({ data, selected }: NodeProps<Node<StudioNodeData>>) => {
-  const bypassed = data.enabled === false;
-  const iconMap = {
-    input: ImageIcon,
-    ai: Wand2,
-    craft: Layers,
-    mech: Sliders,
-    output: Play,
-    addon: Cpu,
-  };
-  const Icon = iconMap[data.kind] || Cpu;
+interface WireGraphEdge {
+  id: string;
+  source: string;
+  source_handle: string;
+  target: string;
+  target_handle: string;
+}
+
+interface WireGraph {
+  id: string;
+  name: string;
+  description: string;
+  nodes: WireGraphNode[];
+  edges: WireGraphEdge[];
+}
+
+interface NodeTrace {
+  node_id: string;
+  node_type: string;
+  status: 'ok' | 'cached' | 'skipped' | 'error';
+  duration_ms: number;
+  cached: boolean;
+  preview_url?: string | null;
+  meta?: Record<string, unknown>;
+  error?: string | null;
+}
+
+interface DagNodeData extends Record<string, unknown> {
+  nodeType: string;
+  title: string;
+  catalog: CatalogEntry;
+  params: Record<string, unknown>;
+  trace?: NodeTrace;
+  onUpdateParam: (nodeId: string, key: string, value: unknown) => void;
+  onDeleteNode: (nodeId: string) => void;
+  onUploadForNode: (nodeId: string, file: File) => void;
+  onRunDag: () => void;
+  onBuildDag: () => void;
+  isRunning: boolean;
+}
+
+const PORT_COLORS: Record<PortType, string> = {
+  board: '#A1A1AA',
+  image: '#38BDF8',
+  mask: '#E5BE4B',
+  stack: '#34D399',
+  hardware: '#C084FC',
+  pcb: '#F2F2F5',
+};
+
+const DagNodeCard = memo(({ id, data, selected }: NodeProps<Node<DagNodeData>>) => {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const { catalog, params, trace, onUpdateParam, onDeleteNode, onUploadForNode } = data;
+  const isError = trace?.status === 'error';
+  const isHardware = catalog.type === 'nfc_coil';
 
   return (
     <div
-      className={`w-[266px] rounded-xl border transition-all duration-200 ${
-        data.pulsing
-          ? 'border-[#F2F2F5] bg-[#202026] shadow-[0_0_0_2px_rgba(242,242,245,0.22),0_14px_36px_rgba(0,0,0,0.65)]'
+      className={`relative w-[248px] rounded-xl border bg-[#19191E] text-[#F2F2F5] shadow-[0_14px_36px_rgba(0,0,0,0.55)] transition-all ${
+        isError
+          ? 'border-rose-500/75 ring-1 ring-rose-500/30'
           : selected
-            ? 'border-[#F2F2F5]/70 bg-[#1D1D22] shadow-[0_14px_40px_rgba(0,0,0,0.6)]'
-            : 'border-[#2E2E35] bg-[#18181C] shadow-[0_10px_28px_rgba(0,0,0,0.45)] hover:border-[#42424C]'
-      } ${bypassed ? 'opacity-55' : 'opacity-100'}`}
+            ? 'border-[#6A6A7A] ring-1 ring-white/15'
+            : isHardware
+              ? 'border-violet-500/45 hover:border-violet-400/70'
+              : 'border-[#2D2D36] hover:border-[#42424F]'
+      }`}
     >
-      {data.kind !== 'input' && (
-        <Handle
-          type="target"
-          position={Position.Left}
-          className="!h-3 !w-3 !border-2 !border-[#18181C] !bg-[#A1A1AA]"
-        />
-      )}
-
-      {/* Node Header */}
-      <div className="flex items-center justify-between border-b border-[#27272E] px-4 py-3">
-        <div className="flex items-center gap-2">
-          <Icon className="h-4 w-4 text-[#D4D4DC]" />
-          <span className="text-[14px] font-medium text-[#F2F2F5]">{data.title}</span>
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-[#26262E] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {isHardware && <Radio className="h-3.5 w-3.5 shrink-0 text-violet-400" />}
+          <span className="truncate text-[12px] font-medium text-[#F2F2F5]">
+            {data.title || catalog.title}
+          </span>
         </div>
-        <div className="flex items-center gap-1.5">
-          {data.badge && (
-            <span className="rounded-md bg-[#26262D] px-2 py-0.5 font-mono text-[12px] text-[#A1A1AA]">
-              {data.badge}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {trace && (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                isError
+                  ? 'bg-rose-500/20 text-rose-300'
+                  : trace.cached
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-[#26262F] text-[#A1A1AA]'
+              }`}
+            >
+              {isError ? 'ERR' : trace.cached ? '0ms' : `${Math.round(trace.duration_ms)}ms`}
             </span>
           )}
-          {data.kind === 'addon' && data.onRemoveSelf && (
+          {catalog.type !== 'board_spec' && catalog.type !== 'pcb_output' && (
             <button
               type="button"
-              onClick={data.onRemoveSelf}
-              title="移除节点"
-              className="cursor-pointer rounded p-0.5 text-[#71717A] hover:bg-[#2A2A32] hover:text-[#F2F2F5]"
+              onClick={() => onDeleteNode(id)}
+              title="删除节点"
+              className="nodrag cursor-pointer rounded p-0.5 text-[#71717A] hover:bg-[#272730] hover:text-rose-300"
             >
-              <X className="h-3.5 w-3.5" />
+              <Trash2 className="h-3 w-3" />
             </button>
           )}
         </div>
       </div>
 
-      {/* Node Body */}
-      <div className="space-y-3 p-4">
-        {data.kind === 'input' && (
-          <>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => data.onTriggerUpload?.('front')}
-                className="group cursor-pointer overflow-hidden rounded-lg border border-[#2C2C33] bg-[#121214] p-1.5 text-center transition-colors hover:border-[#52525E]"
-              >
-                <div className="relative h-20 w-full overflow-hidden rounded bg-[#0E0E10]">
-                  {data.thumb && (
-                    <img src={data.thumb} alt="正面" className="h-full w-full object-contain" />
-                  )}
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100">
-                    <Upload className="h-4 w-4 text-white" />
-                  </div>
-                </div>
-                <div className="mt-1.5 text-[12px] text-[#A1A1AA]">点击换正面</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => data.onTriggerUpload?.('back')}
-                className="group cursor-pointer overflow-hidden rounded-lg border border-[#2C2C33] bg-[#121214] p-1.5 text-center transition-colors hover:border-[#52525E]"
-              >
-                <div className="relative flex h-20 w-full items-center justify-center overflow-hidden rounded bg-[#0E0E10]">
-                  {data.backThumb ? (
-                    <img src={data.backThumb} alt="背面" className="h-full w-full object-contain" />
-                  ) : (
-                    <span className="text-[12px] text-[#52525B]">单面</span>
-                  )}
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100">
-                    <Upload className="h-4 w-4 text-white" />
-                  </div>
-                </div>
-                <div className="mt-1.5 text-[12px] text-[#A1A1AA]">点击换背面</div>
-              </button>
+      {/* Typed Ports Area */}
+      <div className="relative flex justify-between gap-2 px-3 py-2 text-[11px]">
+        <div className="flex flex-col gap-2">
+          {catalog.inputs.map((inp) => (
+            <div key={inp.id} className="relative flex items-center gap-1.5 pl-1">
+              <Handle
+                type="target"
+                position={Position.Left}
+                id={inp.id}
+                style={{
+                  left: -17,
+                  width: 10,
+                  height: 10,
+                  background: PORT_COLORS[inp.port_type],
+                  border: '2px solid #19191E',
+                }}
+              />
+              <span className="text-[#A1A1AA]">{inp.label}</span>
             </div>
-            <div className="truncate text-[13px] text-[#A1A1AA]">{data.subtitle}</div>
-          </>
+          ))}
+        </div>
+
+        <div className="flex flex-col items-end gap-2">
+          {catalog.outputs.map((out) => (
+            <div key={out.id} className="relative flex items-center gap-1.5 pr-1">
+              <span className="text-[#D4D4DC]">{out.label}</span>
+              <Handle
+                type="source"
+                position={Position.Right}
+                id={out.id}
+                style={{
+                  right: -17,
+                  width: 10,
+                  height: 10,
+                  background: PORT_COLORS[out.port_type],
+                  border: '2px solid #19191E',
+                }}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Inline Parameter Controls (nodrag so sliders/inputs work effortlessly!) */}
+      <div className="nodrag space-y-2 border-t border-[#23232B] px-3 py-2 text-[11px]">
+        {catalog.type === 'board_spec' && (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="flex items-center justify-between rounded bg-[#121215] px-2 py-1">
+                <span className="text-[#8E8E98]">W</span>
+                <input
+                  type="number"
+                  value={Number(params.width_mm ?? 75)}
+                  onChange={(e) => onUpdateParam(id, 'width_mm', Number(e.target.value) || 56)}
+                  className="w-12 bg-transparent text-right font-mono text-[#F2F2F5] focus:outline-none"
+                />
+              </label>
+              <label className="flex items-center justify-between rounded bg-[#121215] px-2 py-1">
+                <span className="text-[#8E8E98]">H</span>
+                <input
+                  type="number"
+                  value={Number(params.height_mm ?? 100)}
+                  onChange={(e) => onUpdateParam(id, 'height_mm', Number(e.target.value) || 100)}
+                  className="w-12 bg-transparent text-right font-mono text-[#F2F2F5] focus:outline-none"
+                />
+              </label>
+            </div>
+            <label className="flex cursor-pointer items-center justify-between text-[#A1A1AA]">
+              <span>质心挂孔</span>
+              <input
+                type="checkbox"
+                checked={Boolean(params.add_lanyard_hole)}
+                onChange={(e) => onUpdateParam(id, 'add_lanyard_hole', e.target.checked)}
+                className="accent-[#F2F2F5]"
+              />
+            </label>
+          </div>
         )}
 
-        {data.kind === 'ai' && (
-          <>
-            <div className="flex items-center justify-between text-[13px]">
-              <span className="text-[#A1A1AA]">启用 AI 重绘 / 生图</span>
+        {catalog.type === 'image_source' && (
+          <div className="space-y-1.5">
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadForNode(id, f);
+                e.target.value = '';
+              }}
+            />
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="truncate font-mono text-[10px] text-[#8E8E98]">
+                {String(params.path || '').split('/').pop()}
+              </span>
               <button
                 type="button"
-                onClick={data.onToggleEnabled}
-                className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors ${
-                  !bypassed ? 'bg-[#F2F2F5]' : 'bg-[#32323A]'
-                }`}
+                onClick={() => fileRef.current?.click()}
+                className="shrink-0 cursor-pointer rounded border border-[#32323D] bg-[#22222A] px-2 py-0.5 text-[11px] text-[#F2F2F5] hover:bg-[#2C2C36]"
               >
-                <span
-                  className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
-                    !bypassed ? 'translate-x-4 bg-[#141416]' : 'translate-x-0 bg-[#8E8E98]'
-                  }`}
-                />
+                换图
               </button>
             </div>
-            <div className="flex items-center justify-between rounded-lg bg-[#131316] px-3 py-2 text-[12px]">
-              <span className="text-[#8E8E98]">本机 Novel Studio</span>
-              <span className={data.comfyOnline ? 'text-emerald-400' : 'text-[#71717A]'}>
-                {data.comfyOnline ? '在线' : '离线配方'}
+            <div className="flex items-center gap-2">
+              <span className="text-[#8E8E98]">缩放</span>
+              <input
+                type="range"
+                min={0.7}
+                max={1.45}
+                step={0.05}
+                value={Number(params.art_scale ?? 1.0)}
+                onChange={(e) => onUpdateParam(id, 'art_scale', Number(e.target.value))}
+                className="studio-range flex-1"
+              />
+              <span className="w-8 text-right font-mono text-[10px]">
+                {Math.round(Number(params.art_scale ?? 1.0) * 100)}%
               </span>
             </div>
+          </div>
+        )}
+
+        {catalog.type === 'lineart_extract' && (
+          <div className="flex items-center gap-2">
+            <span className="text-[#8E8E98]">线宽</span>
+            <input
+              type="range"
+              min={0.7}
+              max={1.8}
+              step={0.1}
+              value={Number(params.line_weight ?? 1.0)}
+              onChange={(e) => onUpdateParam(id, 'line_weight', Number(e.target.value))}
+              className="studio-range flex-1"
+            />
+            <span className="w-7 text-right font-mono">
+              {Number(params.line_weight ?? 1.0).toFixed(1)}
+            </span>
+          </div>
+        )}
+
+        {catalog.type === 'shadow_extract' && (
+          <div className="flex items-center gap-2">
+            <span className="text-[#8E8E98]">压黑</span>
+            <input
+              type="range"
+              min={0}
+              max={115}
+              step={2}
+              value={Number(params.shadow_depth ?? 64)}
+              onChange={(e) => onUpdateParam(id, 'shadow_depth', Number(e.target.value))}
+              className="studio-range flex-1"
+            />
+            <span className="w-6 text-right font-mono">{Number(params.shadow_depth ?? 64)}</span>
+          </div>
+        )}
+
+        {catalog.type === 'text_mask' && (
+          <div className="space-y-1.5">
+            <input
+              type="text"
+              value={String(params.text ?? 'END-01')}
+              onChange={(e) => onUpdateParam(id, 'text', e.target.value)}
+              className="w-full rounded border border-[#30303A] bg-[#121215] px-2 py-1 font-mono text-[11px] text-[#F2F2F5] focus:border-[#52525E] focus:outline-none"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-1 text-[#A1A1AA]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(params.vertical)}
+                  onChange={(e) => onUpdateParam(id, 'vertical', e.target.checked)}
+                  className="accent-[#F2F2F5]"
+                />
+                <span>竖排</span>
+              </label>
+              <div className="flex items-center gap-1">
+                <span className="text-[#8E8E98]">字号</span>
+                <input
+                  type="range"
+                  min={3.5}
+                  max={16}
+                  step={0.5}
+                  value={Number(params.font_size_mm ?? 6.5)}
+                  onChange={(e) => onUpdateParam(id, 'font_size_mm', Number(e.target.value))}
+                  className="studio-range w-16"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {catalog.type === 'mask_boolean' && (
+          <div className="grid grid-cols-4 gap-1">
+            {(['OR', 'SUB', 'AND', 'INV'] as const).map((op) => (
+              <button
+                key={op}
+                type="button"
+                onClick={() => onUpdateParam(id, 'op', op)}
+                className={`cursor-pointer rounded py-1 font-mono text-[11px] ${
+                  String(params.op || 'OR').toUpperCase() === op
+                    ? 'bg-[#E5BE4B] font-semibold text-[#141416]'
+                    : 'bg-[#121215] text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                {op}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {catalog.type === 'layer_composer' && (
+          <div className="space-y-1.5">
+            <select
+              value={String(params.mode ?? 'custom_masks')}
+              onChange={(e) => onUpdateParam(id, 'mode', e.target.value)}
+              className="w-full rounded border border-[#30303A] bg-[#121215] px-2 py-1 text-[11px] text-[#F2F2F5] focus:outline-none"
+            >
+              <option value="custom_masks">纯节点掩膜组装</option>
+              <option value="auto_tritone">AI 三色直出 + 叠加金</option>
+              <option value="five_tone">五阶物理色阶</option>
+              <option value="translucent">0.8mm 赛博透光</option>
+              <option value="white_color_silk">白油全彩丝印</option>
+              <option value="halftone">沉金半调网点</option>
+            </select>
+            <label className="flex cursor-pointer items-center justify-between text-[#A1A1AA]">
+              <span>黑白反相</span>
+              <input
+                type="checkbox"
+                checked={Boolean(params.invert_bw)}
+                onChange={(e) => onUpdateParam(id, 'invert_bw', e.target.checked)}
+                className="accent-[#F2F2F5]"
+              />
+            </label>
+          </div>
+        )}
+
+        {catalog.type === 'nfc_coil' && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <span className="text-[#A1A1AA]">匝数</span>
+              <input
+                type="range"
+                min={3}
+                max={7}
+                step={1}
+                value={Number(params.turns ?? 5)}
+                onChange={(e) => onUpdateParam(id, 'turns', Number(e.target.value))}
+                className="studio-range flex-1"
+              />
+              <span className="font-mono text-violet-300">{Number(params.turns ?? 5)}T</span>
+            </div>
+            <label className="flex cursor-pointer items-center justify-between text-[#A1A1AA]">
+              <span>线圈露 24K 沉金</span>
+              <input
+                type="checkbox"
+                checked={params.expose_gold_coil !== false}
+                onChange={(e) => onUpdateParam(id, 'expose_gold_coil', e.target.checked)}
+                className="accent-violet-400"
+              />
+            </label>
+            {trace?.meta && (
+              <div className="rounded bg-violet-500/10 px-2 py-1 font-mono text-[10px] text-violet-200">
+                L={String(trace.meta.inductance_uh)}µH · f₀≈{String(trace.meta.resonant_mhz_50pf)}
+                MHz
+              </div>
+            )}
+          </div>
+        )}
+
+        {catalog.type === 'pcb_output' && (
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
-              onClick={data.onOpenAiModal}
-              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#363640] bg-[#24242A] py-2 text-[13px] font-medium text-[#F2F2F5] transition-colors hover:bg-[#2E2E36]"
+              disabled={data.isRunning}
+              onClick={data.onRunDag}
+              className="flex cursor-pointer items-center justify-center gap-1 rounded-md border border-[#34343F] bg-[#22222A] py-1.5 font-medium text-[#F2F2F5] hover:bg-[#2C2C36] disabled:opacity-50"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>打开提示词编译器</span>
+              <Play className="h-3 w-3" />
+              <span>运行预览</span>
             </button>
-          </>
-        )}
-
-        {data.kind === 'craft' && (
-          <>
-            <div className="grid grid-cols-2 gap-1.5">
-              {CRAFT_OPTIONS.map((c) => {
-                const isSel = data.presetId === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => data.onSelectPreset?.(c.id)}
-                    className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-[13px] transition-colors ${
-                      isSel
-                        ? 'border-[#F2F2F5]/60 bg-[#2C2C34] font-medium text-[#F2F2F5]'
-                        : 'border-[#2B2B32] bg-[#141416] text-[#A1A1AA] hover:text-[#F2F2F5]'
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="flex items-center justify-between rounded-lg bg-[#131316] px-3 py-2 font-mono text-[12px] tabular-nums">
-              <span className="text-[#8E8E98]">DFM 质检</span>
-              <span className="font-medium text-emerald-400">
-                {(data.auditScore ?? 100).toFixed(0)} · ≥{data.minFeatureMm?.toFixed(2)}mm
-              </span>
-            </div>
-          </>
-        )}
-
-        {data.kind === 'mech' && (
-          <div className="space-y-2.5 text-[13px]">
-            <div className="flex items-center justify-between font-mono text-[13px] tabular-nums text-[#D4D4DC]">
-              <span className="font-sans text-[#A1A1AA]">物理规格</span>
-              <span>
-                {data.widthMm}×{data.heightMm}×{data.thicknessMm}mm
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[#A1A1AA]">板框形态</span>
-              <button
-                type="button"
-                onClick={() =>
-                  data.onChangeShape?.(data.shape === 'contour' ? 'rounded_rect' : 'contour')
-                }
-                className={`cursor-pointer rounded px-2.5 py-1 text-[12px] ${
-                  data.shape === 'contour'
-                    ? 'bg-[#F2F2F5] font-medium text-[#141416]'
-                    : 'bg-[#26262D] text-[#A1A1AA]'
-                }`}
-              >
-                {data.shape === 'contour' ? '异形轮廓' : '圆角矩形'}
-              </button>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[#A1A1AA]">质心防歪挂孔</span>
-              <button
-                type="button"
-                onClick={() => data.onChangeAddHole?.(!data.addHole)}
-                className={`cursor-pointer rounded px-2.5 py-1 text-[12px] ${
-                  data.addHole
-                    ? 'bg-[#F2F2F5] font-medium text-[#141416]'
-                    : 'bg-[#26262D] text-[#A1A1AA]'
-                }`}
-              >
-                {data.addHole ? '已打孔' : '关闭'}
-              </button>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-[#A1A1AA]">客编避让预览</span>
-              <button
-                type="button"
-                onClick={data.onToggleOrderId}
-                className={`cursor-pointer rounded px-2.5 py-1 text-[12px] ${
-                  data.showOrderId
-                    ? 'bg-[#F2F2F5] font-medium text-[#141416]'
-                    : 'bg-[#26262D] text-[#A1A1AA]'
-                }`}
-              >
-                {data.showOrderId ? '显示' : '隐藏'}
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={data.isRunning}
+              onClick={data.onBuildDag}
+              className="flex cursor-pointer items-center justify-center gap-1 rounded-md bg-[#F2F2F5] py-1.5 font-medium text-[#141416] hover:bg-white disabled:opacity-50"
+            >
+              <ArrowUpRight className="h-3 w-3" />
+              <span>构建 .eprj3</span>
+            </button>
           </div>
-        )}
-
-        {data.kind === 'output' && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between rounded-lg bg-[#131316] px-3 py-2 font-mono text-[12px] tabular-nums">
-              <span className="text-[#8E8E98]">矢量顶点数</span>
-              <span className="text-[#F2F2F5]">{(data.vertices ?? 0).toLocaleString()}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={data.onRunPreview}
-                className="cursor-pointer rounded-lg border border-[#363640] bg-[#24242A] py-2 text-[13px] font-medium text-[#F2F2F5] hover:bg-[#2E2E36]"
-              >
-                重算预览
-              </button>
-              <button
-                type="button"
-                onClick={data.onRunBuild}
-                className="cursor-pointer rounded-lg bg-[#F2F2F5] py-2 text-[13px] font-medium text-[#141416] hover:bg-white"
-              >
-                导出 .eprj3
-              </button>
-            </div>
-          </div>
-        )}
-
-        {data.kind === 'addon' && (
-          <div className="text-[13px] leading-relaxed text-[#A1A1AA]">{data.subtitle}</div>
         )}
       </div>
 
-      {data.kind !== 'output' && (
-        <Handle
-          type="source"
-          position={Position.Right}
-          className="!h-3 !w-3 !border-2 !border-[#18181C] !bg-[#F2F2F5]"
-        />
+      {/* Live Intermediate Node Output Thumbnail */}
+      {trace?.preview_url && (
+        <div className="border-t border-[#23232B] bg-[#121215] p-2">
+          <img
+            src={trace.preview_url}
+            alt={catalog.title}
+            draggable={false}
+            className="mx-auto max-h-28 w-full rounded object-contain"
+          />
+        </div>
+      )}
+
+      {trace?.error && (
+        <div className="border-t border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[10px] text-rose-200">
+          {trace.error}
+        </div>
       )}
     </div>
   );
 });
+DagNodeCard.displayName = 'DagNodeCard';
 
-const nodeTypes = { studio: StudioFlowNode };
+interface WorkflowCanvasProps {
+  frontPath: string;
+  backPath: string | null;
+  onSyncDagResult: (payload: {
+    layers: LayerUrls;
+    summary: GeometrySummary;
+    auditScore: number;
+    presetId: CraftPresetId;
+    widthMm: number;
+    heightMm: number;
+    hasBack: boolean;
+  }) => void;
+  onSyncDagBuild: (buildRes: BuildResponse) => void;
+}
 
 export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
-  presetId,
-  onSelectPreset,
-  widthMm,
-  heightMm,
-  thicknessMm,
-  minFeatureMm,
-  shape,
-  addHole,
-  showOrderId,
-  onChangeShape,
-  onChangeAddHole,
-  onToggleOrderId,
-  layers,
-  frontLabel,
-  auditScore,
-  summary,
-  comfyOnline,
-  onUploadFile,
-  onRunPreview,
-  onRunBuild,
-  onCompilePrompt,
+  frontPath,
+  backPath,
+  onSyncDagResult,
+  onSyncDagBuild,
 }) => {
-  const [aiEnabled, setAiEnabled] = useState(true);
-  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
+  const [templates, setTemplates] = useState<Record<string, WireGraph>>({});
+  const [activeTemplateId, setActiveTemplateId] = useState<string>('dual_enig_eyes');
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node<DagNodeData>>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [traces, setTraces] = useState<Record<string, NodeTrace>>({});
+  const [isRunning, setIsRunning] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [pulsingId, setPulsingId] = useState<string | null>(null);
+  const [nlPrompt, setNlPrompt] = useState('');
+  const [nlBusy, setNlBusy] = useState(false);
+  const [hwTelemetry, setHwTelemetry] = useState<Record<string, unknown> | null>(null);
+  const importJsonRef = useRef<HTMLInputElement>(null);
 
-  const frontUploadRef = useRef<HTMLInputElement>(null);
-  const backUploadRef = useRef<HTMLInputElement>(null);
+  const catalogMap = useMemo(() => {
+    const m: Record<string, CatalogEntry> = {};
+    for (const c of catalog) m[c.type] = c;
+    return m;
+  }, [catalog]);
 
-  // Prompt Compiler Modal State
-  const [subject, setSubject] = useState('白发赛博巫女，金色微芯片护符，锐利眼线，动态半身像');
-  const [syntax, setSyntax] = useState<'novelai_v5' | 'natural'>('novelai_v5');
-  const [mode, setMode] = useState<'generate' | 'edit'>('generate');
-  const [compiled, setCompiled] = useState<StylizeResponse | null>(null);
-  const [compiling, setCompiling] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-
-  const handleRunAnimatedPipeline = useCallback(async () => {
-    const seq = ['n-input', 'n-ai', 'n-craft', 'n-mech', 'n-output'];
-    let idx = 0;
-    setPulsingId(seq[0]);
-    const timer = window.setInterval(() => {
-      idx = (idx + 1) % seq.length;
-      setPulsingId(seq[idx]);
-    }, 320);
-    try {
-      await onRunPreview();
-    } finally {
-      window.clearInterval(timer);
-      setPulsingId(null);
-    }
-  }, [onRunPreview]);
-
-  const triggerUpload = useCallback((side: 'front' | 'back') => {
-    if (side === 'front') frontUploadRef.current?.click();
-    else backUploadRef.current?.click();
-  }, []);
-
-  const buildCoreNodes = useCallback(
-    (): Node<StudioNodeData>[] => [
-      {
-        id: 'n-input',
-        type: 'studio',
-        position: { x: 40, y: 120 },
-        data: {
-          kind: 'input',
-          title: '画稿输入',
-          badge: 'SOURCE',
-          subtitle: frontLabel,
-          thumb: layers.front_cutout,
-          backThumb: layers.back_cutout,
-          pulsing: pulsingId === 'n-input',
-          onTriggerUpload: triggerUpload,
-        },
-      },
-      {
-        id: 'n-ai',
-        type: 'studio',
-        position: { x: 356, y: 130 },
-        data: {
-          kind: 'ai',
-          title: 'AI 工艺约束',
-          badge: aiEnabled ? '3-SKILL' : '直通',
-          enabled: aiEnabled,
-          comfyOnline,
-          pulsing: pulsingId === 'n-ai',
-          onToggleEnabled: () => setAiEnabled((v) => !v),
-          onOpenAiModal: () => setAiModalOpen(true),
-        },
-      },
-      {
-        id: 'n-craft',
-        type: 'studio',
-        position: { x: 672, y: 110 },
-        data: {
-          kind: 'craft',
-          title: '工艺分色与 DFM',
-          badge: 'LAB',
-          presetId,
-          auditScore,
-          minFeatureMm,
-          pulsing: pulsingId === 'n-craft',
-          onSelectPreset,
-        },
-      },
-      {
-        id: 'n-mech',
-        type: 'studio',
-        position: { x: 988, y: 100 },
-        data: {
-          kind: 'mech',
-          title: '板框与机械加工',
-          badge: 'CAD',
-          widthMm,
-          heightMm,
-          thicknessMm,
-          shape,
-          addHole,
-          showOrderId,
-          pulsing: pulsingId === 'n-mech',
-          onChangeShape,
-          onChangeAddHole,
-          onToggleOrderId,
-        },
-      },
-      {
-        id: 'n-output',
-        type: 'studio',
-        position: { x: 1304, y: 130 },
-        data: {
-          kind: 'output',
-          title: '原生 .eprj3 输出',
-          badge: 'DRC=0',
-          vertices: summary?.total_vertices ?? 0,
-          pulsing: pulsingId === 'n-output',
-          onRunPreview: handleRunAnimatedPipeline,
-          onRunBuild,
-        },
-      },
-    ],
-    [
-      frontLabel,
-      layers.front_cutout,
-      layers.back_cutout,
-      pulsingId,
-      triggerUpload,
-      aiEnabled,
-      comfyOnline,
-      presetId,
-      auditScore,
-      minFeatureMm,
-      onSelectPreset,
-      widthMm,
-      heightMm,
-      thicknessMm,
-      shape,
-      addHole,
-      showOrderId,
-      onChangeShape,
-      onChangeAddHole,
-      onToggleOrderId,
-      summary?.total_vertices,
-      handleRunAnimatedPipeline,
-      onRunBuild,
-    ]
+  // Serialize ReactFlow state -> backend WireGraph
+  const serializeGraph = useCallback(
+    (curNodes: Node<DagNodeData>[], curEdges: Edge[]): WireGraph => ({
+      id: activeTemplateId,
+      name: templates[activeTemplateId]?.name || 'LCEDA-Art2PCB DAG',
+      description: templates[activeTemplateId]?.description || '',
+      nodes: curNodes.map((n) => ({
+        id: n.id,
+        type: n.data.nodeType,
+        label: n.data.title,
+        position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+        params: n.data.params,
+      })),
+      edges: curEdges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        source_handle: e.sourceHandle || 'out',
+        target: e.target,
+        target_handle: e.targetHandle || 'in',
+      })),
+    }),
+    [activeTemplateId, templates]
   );
 
-  const initialEdges = useMemo<Edge[]>(
-    () => [
-      { id: 'e1', source: 'n-input', target: 'n-ai', animated: true },
-      { id: 'e2', source: 'n-ai', target: 'n-craft', animated: true },
-      { id: 'e3', source: 'n-craft', target: 'n-mech', animated: true },
-      { id: 'e4', source: 'n-mech', target: 'n-output', animated: true },
-    ],
-    []
+  const nodesRef = useRef(nodes);
+  const edgesRef = useRef(edges);
+  nodesRef.current = nodes;
+  edgesRef.current = edges;
+
+  const executeDag = useCallback(
+    async (buildEprj3 = false, customGraph?: WireGraph) => {
+      const graph = customGraph || serializeGraph(nodesRef.current, edgesRef.current);
+      if (graph.nodes.length === 0) return;
+      setIsRunning(true);
+      try {
+        const resp = await fetch('/api/workflow/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ graph, build_eprj3: buildEprj3 }),
+        });
+        const data = await resp.json();
+        const nextTraces: Record<string, NodeTrace> = {};
+        for (const tr of (data.traces || []) as NodeTrace[]) {
+          nextTraces[tr.node_id] = tr;
+        }
+        setTraces(nextTraces);
+        setHwTelemetry(data.hardware_telemetry || null);
+
+        if (!data.ok) {
+          toast.error(data.error || '工作流执行中断，请检查红色报错节点的连线');
+          return;
+        }
+
+        if (data.layers && data.summary) {
+          onSyncDagResult({
+            layers: data.layers,
+            summary: data.summary,
+            auditScore: data.audit?.score ?? 100,
+            presetId: (data.spec?.preset_id || 'black_gold_enig') as CraftPresetId,
+            widthMm: data.spec?.board?.width_mm ?? 75,
+            heightMm: data.spec?.board?.height_mm ?? 100,
+            hasBack: Boolean(data.layers.back_cutout),
+          });
+        }
+        if (buildEprj3 && data.build) {
+          onSyncDagBuild({
+            ok: Boolean(data.build.ok),
+            build_id: data.build.build_id || data.run_id,
+            project_dir: data.build.project_dir || null,
+            format_valid: Boolean(data.build.format_valid),
+            drc_errors: data.build.drc_errors ?? 0,
+            geometry_summary: data.summary,
+            audit_front: data.audit ? { score: data.audit.score, passed: data.audit.passed } : null,
+            zip_url: data.build.zip_url || null,
+            checklist_markdown: data.build.checklist_markdown || '',
+            notes: data.build.notes || [],
+          });
+          toast.success(`DAG 已编译原生 .eprj3（DRC = ${data.build.drc_errors ?? 0}）`);
+        } else {
+          toast.success(
+            data.hardware_telemetry
+              ? `DAG 执行完成（含 NFC ${data.hardware_telemetry.inductance_uh}µH），已同步 3D/2D 视图`
+              : 'DAG 拓扑执行完成，已同步至 3D 影棚与 2D 检视'
+          );
+        }
+      } catch {
+        toast.error('DAG 执行服务连接失败');
+      } finally {
+        setIsRunning(false);
+      }
+    },
+    [serializeGraph, onSyncDagResult, onSyncDagBuild]
   );
 
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node<StudioNodeData>>(buildCoreNodes());
-  const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
-
-  useEffect(() => {
-    const fresh = buildCoreNodes();
-    const byId = new Map(fresh.map((n) => [n.id, n.data]));
-    setNodes((prev) =>
-      prev.map((node) => {
-        const nextData = byId.get(node.id);
-        return nextData ? { ...node, data: nextData } : node;
-      })
-    );
-  }, [buildCoreNodes, setNodes]);
-
-  const onConnect = useCallback(
-    (params: Connection) => setEdges((eds) => addEdge({ ...params, animated: true }, eds)),
-    [setEdges]
+  const handleUpdateParam = useCallback(
+    (nodeId: string, key: string, value: unknown) => {
+      setNodes((nds) =>
+        nds.map((n) =>
+          n.id === nodeId
+            ? { ...n, data: { ...n.data, params: { ...n.data.params, [key]: value } } }
+            : n
+        )
+      );
+    },
+    [setNodes]
   );
 
-  const removeAddonNode = useCallback(
-    (id: string) => {
-      setNodes((prev) => prev.filter((n) => n.id !== id));
-      setEdges((prev) => prev.filter((e) => e.source !== id && e.target !== id));
-      toast('已移除扩展节点');
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      setNodes((nds) => nds.filter((n) => n.id !== nodeId));
+      setEdges((eds) => eds.filter((e) => e.source !== nodeId && e.target !== nodeId));
     },
     [setNodes, setEdges]
   );
 
-  const addAddonNode = (title: string, badge: string, subtitle: string) => {
-    const id = `addon-${Date.now()}`;
-    const newNode: Node<StudioNodeData> = {
-      id,
-      type: 'studio',
-      position: { x: 988, y: 390 },
+  const handleUploadForNode = useCallback(
+    async (nodeId: string, file: File) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      const resp = await fetch('/api/upload', { method: 'POST', body: fd });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      handleUpdateParam(nodeId, 'path', data.path);
+      toast.success(`节点已载入画稿「${file.name}」`);
+    },
+    [handleUpdateParam]
+  );
+
+  const loadWireGraph = useCallback(
+    (wg: WireGraph, catMap: Record<string, CatalogEntry>) => {
+      const rfNodes: Node<DagNodeData>[] = wg.nodes
+        .filter((wn) => Boolean(catMap[wn.type]))
+        .map((wn) => ({
+          id: wn.id,
+          type: 'dagNode',
+          position: wn.position,
+          data: {
+            nodeType: wn.type,
+            title: wn.label || catMap[wn.type].title,
+            catalog: catMap[wn.type],
+            params: { ...catMap[wn.type].default_params, ...wn.params },
+            onUpdateParam: handleUpdateParam,
+            onDeleteNode: handleDeleteNode,
+            onUploadForNode: handleUploadForNode,
+            onRunDag: () => void executeDag(false),
+            onBuildDag: () => void executeDag(true),
+            isRunning: false,
+          },
+        }));
+
+      const rfEdges: Edge[] = wg.edges.map((we) => {
+        const srcNode = wg.nodes.find((n) => n.id === we.source);
+        const srcCat = srcNode ? catMap[srcNode.type] : undefined;
+        const port = srcCat?.outputs.find((o) => o.id === we.source_handle);
+        const color = port ? PORT_COLORS[port.port_type] : '#A1A1AA';
+        return {
+          id: we.id,
+          source: we.source,
+          sourceHandle: we.source_handle,
+          target: we.target,
+          targetHandle: we.target_handle,
+          animated: true,
+          style: { stroke: color, strokeWidth: 2 },
+        };
+      });
+      setNodes(rfNodes);
+      setEdges(rfEdges);
+      setTraces({});
+      setHwTelemetry(null);
+    },
+    [setNodes, setEdges, handleUpdateParam, handleDeleteNode, handleUploadForNode, executeDag]
+  );
+
+  // Sync live traces & running state into ReactFlow node data
+  useEffect(() => {
+    setNodes((nds) =>
+      nds.map((n) => ({
+        ...n,
+        data: {
+          ...n.data,
+          trace: traces[n.id],
+          isRunning,
+          onRunDag: () => void executeDag(false),
+          onBuildDag: () => void executeDag(true),
+        },
+      }))
+    );
+  }, [traces, isRunning, setNodes, executeDag]);
+
+  // Fetch node catalog & 4 flagship templates on mount
+  useEffect(() => {
+    const q = new URLSearchParams({ front_path: frontPath });
+    if (backPath) q.set('back_path', backPath);
+    fetch(`/api/workflow/catalog?${q.toString()}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (!data.ok) return;
+        const list = (data.nodes || []) as CatalogEntry[];
+        const map: Record<string, CatalogEntry> = {};
+        for (const c of list) map[c.type] = c;
+        setCatalog(list);
+        setTemplates(data.templates || {});
+        const first = data.templates?.dual_enig_eyes || Object.values(data.templates || {})[0];
+        if (first) {
+          setActiveTemplateId(first.id);
+          loadWireGraph(first, map);
+        }
+      })
+      .catch(() => {
+        /* ignore */
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const isValidConnection = useCallback(
+    (conn: Edge | Connection) => {
+      if (!conn.source || !conn.target || conn.source === conn.target) return false;
+      const srcN = nodesRef.current.find((n) => n.id === conn.source);
+      const tgtN = nodesRef.current.find((n) => n.id === conn.target);
+      if (!srcN || !tgtN) return false;
+      const srcPort = srcN.data.catalog.outputs.find((o) => o.id === conn.sourceHandle);
+      const tgtPort = tgtN.data.catalog.inputs.find((i) => i.id === conn.targetHandle);
+      return Boolean(srcPort && tgtPort && srcPort.port_type === tgtPort.port_type);
+    },
+    []
+  );
+
+  const onConnect = useCallback(
+    (conn: Connection) => {
+      if (!isValidConnection(conn)) {
+        toast.warning('端口类型不匹配：请连接相同颜色的端口');
+        return;
+      }
+      const srcN = nodesRef.current.find((n) => n.id === conn.source);
+      const srcPort = srcN?.data.catalog.outputs.find((o) => o.id === conn.sourceHandle);
+      const color = srcPort ? PORT_COLORS[srcPort.port_type] : '#A1A1AA';
+      setEdges((eds) =>
+        addEdge(
+          {
+            ...conn,
+            animated: true,
+            style: { stroke: color, strokeWidth: 2 },
+          },
+          eds.filter(
+            (e) => !(e.target === conn.target && e.targetHandle === conn.targetHandle)
+          )
+        )
+      );
+    },
+    [isValidConnection, setEdges]
+  );
+
+  const spawnNode = (entry: CatalogEntry) => {
+    const nid = `n_${entry.type}_${Date.now().toString(36).slice(-4)}`;
+    const newNode: Node<DagNodeData> = {
+      id: nid,
+      type: 'dagNode',
+      position: { x: 420 + Math.round(Math.random() * 140), y: 120 + Math.round(Math.random() * 160) },
       data: {
-        kind: 'addon',
-        title,
-        badge,
-        subtitle,
-        onRemoveSelf: () => removeAddonNode(id),
+        nodeType: entry.type,
+        title: entry.title,
+        catalog: entry,
+        params: { ...entry.default_params },
+        onUpdateParam: handleUpdateParam,
+        onDeleteNode: handleDeleteNode,
+        onUploadForNode: handleUploadForNode,
+        onRunDag: () => void executeDag(false),
+        onBuildDag: () => void executeDag(true),
+        isRunning,
       },
     };
-    setNodes((prev) => [...prev, newNode]);
-    setEdges((prev) => [
-      ...prev,
-      { id: `e-${id}-in`, source: 'n-craft', target: id, animated: true },
-      { id: `e-${id}-out`, source: id, target: 'n-output', animated: true },
-    ]);
+    setNodes((nds) => [...nds, newNode]);
     setAddMenuOpen(false);
-    toast.success(`已挂载「${title}」扩展节点`);
+    toast(`已添加节点「${entry.title}」`);
   };
 
-  const resetLayout = () => {
-    setNodes(buildCoreNodes());
-    setEdges(initialEdges);
-    toast('已整理画布布局');
-  };
-
-  const handleCompile = async () => {
-    setCompiling(true);
+  const handleNlCompile = async () => {
+    const q = nlPrompt.trim();
+    if (!q) return;
+    setNlBusy(true);
     try {
-      const res = await onCompilePrompt(subject, syntax, mode);
-      if (res) {
-        setCompiled(res);
-        toast.success('已编译 PCB 专精提示词配方');
+      const curGraph = serializeGraph(nodesRef.current, edgesRef.current);
+      const resp = await fetch('/api/workflow/nl_edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instruction: q,
+          graph: curGraph,
+          front_path: frontPath,
+          back_path: backPath,
+        }),
+      });
+      const data = await resp.json();
+      if (data.ok && data.graph) {
+        loadWireGraph(data.graph, catalogMap);
+        setNlPrompt('');
+        toast.success((data.actions || []).join('；'));
+        void executeDag(false, data.graph);
       }
+    } catch {
+      toast.error('自然语言编排请求失败');
     } finally {
-      setCompiling(false);
+      setNlBusy(false);
     }
   };
 
-  const copyText = (k: string, text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(k);
-    toast.success('已复制到剪贴板');
-    setTimeout(() => setCopiedKey(null), 1500);
+  const handleExportJson = () => {
+    const wg = serializeGraph(nodesRef.current, edgesRef.current);
+    const blob = new Blob([JSON.stringify(wg, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${wg.id || 'workflow'}.art2pcb.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success('已导出 .art2pcb.json 工作流配方');
   };
 
+  const handleImportJson = async (file: File) => {
+    try {
+      const parsed = JSON.parse(await file.text()) as WireGraph;
+      if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
+        toast.error('配方 JSON 格式无效');
+        return;
+      }
+      loadWireGraph(parsed, catalogMap);
+      toast.success(`已载入工作流配方「${parsed.name || file.name}」`);
+    } catch {
+      toast.error('JSON 解析失败');
+    }
+  };
+
+  const nodeTypes = useMemo(() => ({ dagNode: DagNodeCard }), []);
+
+  const groupedCatalog = useMemo(() => {
+    const groups: Record<string, { label: string; items: CatalogEntry[] }> = {};
+    for (const c of catalog) {
+      if (!groups[c.category]) groups[c.category] = { label: c.category_label, items: [] };
+      groups[c.category].items.push(c);
+    }
+    return Object.values(groups);
+  }, [catalog]);
+
   return (
-    <div className="relative flex flex-1 overflow-hidden bg-[#121214]">
-      {/* Hidden file pickers wired directly to the Input Node */}
-      <input
-        ref={frontUploadRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) onUploadFile('front', f);
-        }}
-      />
-      <input
-        ref={backUploadRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) onUploadFile('back', f);
-        }}
-      />
+    <div className="relative flex flex-1 flex-col overflow-hidden bg-[#121215]">
+      {/* Top Executable DAG Studio Bar */}
+      <div className="z-20 flex flex-wrap items-center justify-between gap-2 border-b border-[#26262B] bg-[#18181B] px-4 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Template Selector */}
+          <select
+            value={activeTemplateId}
+            onChange={(e) => {
+              const id = e.target.value;
+              const tpl = templates[id];
+              if (tpl) {
+                setActiveTemplateId(id);
+                loadWireGraph(tpl, catalogMap);
+                toast(`已切换工作流模板「${tpl.name}」`);
+              }
+            }}
+            aria-label="选择旗舰工作流模板"
+            className="cursor-pointer rounded-lg border border-[#303039] bg-[#121214] px-2.5 py-1.5 text-[12px] text-[#F2F2F5] focus:border-[#52525E] focus:outline-none"
+          >
+            {Object.values(templates).map((t) => (
+              <option key={t.id} value={t.id}>
+                模板：{t.name}
+              </option>
+            ))}
+          </select>
 
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onConnect={onConnect}
-        fitView
-        fitViewOptions={{ padding: 0.22 }}
-        proOptions={{ hideAttribution: true }}
-      >
-        <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color="#2C2C34" />
-        <Controls showInteractive={false} />
-      </ReactFlow>
+          {/* Add Node Dropdown */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setAddMenuOpen((v) => !v)}
+              className="flex cursor-pointer items-center gap-1 rounded-lg border border-[#303039] bg-[#202026] px-2.5 py-1.5 text-[12px] text-[#F2F2F5] hover:bg-[#2A2A32]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>节点库</span>
+            </button>
+            {addMenuOpen && (
+              <div className="absolute top-10 left-0 z-50 max-h-[420px] w-72 overflow-y-auto rounded-xl border border-[#32323D] bg-[#19191E] p-3 shadow-2xl">
+                {groupedCatalog.map((grp) => (
+                  <div key={grp.label} className="mb-3 last:mb-0">
+                    <div className="mb-1.5 text-[11px] font-medium text-[#8E8E98]">
+                      {grp.label}
+                    </div>
+                    <div className="space-y-1">
+                      {grp.items.map((item) => (
+                        <button
+                          key={item.type}
+                          type="button"
+                          onClick={() => spawnNode(item)}
+                          className="w-full cursor-pointer rounded-lg border border-[#26262E] bg-[#131317] px-2.5 py-1.5 text-left hover:border-[#4A4A58] hover:bg-[#1E1E25]"
+                        >
+                          <div className="text-[12px] font-medium text-[#F2F2F5]">{item.title}</div>
+                          <div className="text-[10px] text-[#8E8E98]">{item.description}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-      {/* Minimal Floating Canvas Toolbar */}
-      <div className="absolute top-4 left-4 z-10 flex items-center gap-2">
-        <div className="relative">
+          <input
+            ref={importJsonRef}
+            type="file"
+            accept=".json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleImportJson(f);
+              e.target.value = '';
+            }}
+          />
           <button
             type="button"
-            onClick={() => setAddMenuOpen((v) => !v)}
-            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#32323A] bg-[#1A1A1F]/95 px-3.5 py-2 text-[13px] font-medium text-[#F2F2F5] shadow-lg backdrop-blur-md transition-colors hover:bg-[#24242B]"
+            onClick={() => importJsonRef.current?.click()}
+            title="导入 .art2pcb.json 配方"
+            className="flex cursor-pointer items-center gap-1 rounded-lg border border-[#2E2E37] bg-[#141417] px-2.5 py-1.5 text-[12px] text-[#A1A1AA] hover:text-white"
           >
-            <Plus className="h-4 w-4" />
-            <span>添加扩展节点</span>
+            <Upload className="h-3.5 w-3.5" />
+            <span>导入</span>
           </button>
-
-          <AnimatePresence>
-            {addMenuOpen && (
-              <motion.div
-                initial={{ opacity: 0, y: 6, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 4, scale: 0.97 }}
-                transition={{ duration: 0.14 }}
-                className="absolute top-12 left-0 w-68 rounded-xl border border-[#32323A] bg-[#1A1A1F] p-1.5 shadow-2xl"
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    addAddonNode(
-                      'NFC 13.56MHz 线圈',
-                      'Phase 2B',
-                      '自动布放 13.56MHz 天线线圈与立创 NTAG215 焊盘，并在正面自动避让铺铜。'
-                    )
-                  }
-                  className="flex w-full cursor-pointer flex-col rounded-lg px-3 py-2 text-left hover:bg-[#26262D]"
-                >
-                  <span className="text-[13px] font-medium text-[#F2F2F5]">
-                    NFC 13.56MHz 互动线圈
-                  </span>
-                  <span className="text-[12px] text-[#8E8E98]">立创 NTAG215 名片扩展槽</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    addAddonNode(
-                      '透光板 LED 供电焊盘',
-                      'Phase 2B',
-                      '为 0.8mm 赛博透光板预留 0603 侧发光 LED 阵列与 Type-C 取电接口。'
-                    )
-                  }
-                  className="flex w-full cursor-pointer flex-col rounded-lg px-3 py-2 text-left hover:bg-[#26262D]"
-                >
-                  <span className="text-[13px] font-medium text-[#F2F2F5]">
-                    0.8mm 透光 LED 供电模块
-                  </span>
-                  <span className="text-[12px] text-[#8E8E98]">Type-C + 侧发光 LED 扩展槽</span>
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            title="导出 .art2pcb.json 配方"
+            className="flex cursor-pointer items-center gap-1 rounded-lg border border-[#2E2E37] bg-[#141417] px-2.5 py-1.5 text-[12px] text-[#A1A1AA] hover:text-white"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>导出</span>
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={resetLayout}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#32323A] bg-[#1A1A1F]/95 px-3 py-2 text-[13px] text-[#A1A1AA] shadow-lg backdrop-blur-md transition-colors hover:bg-[#24242B] hover:text-[#F2F2F5]"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          <span>整理布局</span>
-        </button>
+        {/* Center/Right: Natural-Language AI DAG Compiler + Run/Build CTAs */}
+        <div className="flex flex-1 items-center justify-end gap-2">
+          <div className="flex max-w-md flex-1 items-center gap-1.5 rounded-lg border border-[#2E2E37] bg-[#121214] px-2.5 py-1">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#E5BE4B]" />
+            <input
+              type="text"
+              value={nlPrompt}
+              onChange={(e) => setNlPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleNlCompile();
+              }}
+              placeholder="AI 编排：如「加个背面 NFC 线圈」「加沉金字 END-01」「暗部调到 45」"
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-[#F2F2F5] placeholder-[#64646E] focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={nlBusy || !nlPrompt.trim()}
+              onClick={() => void handleNlCompile()}
+              className="flex shrink-0 cursor-pointer items-center gap-1 rounded bg-[#282832] px-2 py-0.5 text-[11px] text-[#F2F2F5] hover:bg-[#353542] disabled:opacity-40"
+            >
+              {nlBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}
+              <span>编排</span>
+            </button>
+          </div>
 
-        <button
-          type="button"
-          onClick={handleRunAnimatedPipeline}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#F2F2F5] px-3.5 py-2 text-[13px] font-medium text-[#141416] shadow-lg transition-colors hover:bg-white"
-        >
-          <Play className="h-3.5 w-3.5" />
-          <span>运行整条管线</span>
-        </button>
+          <button
+            type="button"
+            disabled={isRunning}
+            onClick={() => void executeDag(false)}
+            className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#F2F2F5] px-3 py-1.5 text-[12px] font-medium text-[#141416] hover:bg-white disabled:opacity-50"
+          >
+            {isRunning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Play className="h-3.5 w-3.5" />
+            )}
+            <span>运行 DAG</span>
+          </button>
+        </div>
       </div>
 
-      {/* Focused AI Prompt Compiler Modal */}
-      <AnimatePresence>
-        {aiModalOpen && (
-          <>
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setAiModalOpen(false)}
-              className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px]"
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              className="fixed top-1/2 left-1/2 z-50 w-[680px] max-w-[92vw] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[#34343D] bg-[#1A1A1F] p-6 shadow-2xl"
-            >
-              <div className="mb-5 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <Wand2 className="h-4 w-4 text-[#F2F2F5]" />
-                  <h3 className="text-[15px] font-medium text-[#F2F2F5]">
-                    二次元 PCB 提示词编译器
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAiModalOpen(false)}
-                  className="cursor-pointer rounded-md p-1.5 text-[#8E8E98] hover:bg-[#282830] hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+      {/* Interactive ReactFlow Typed DAG Canvas */}
+      <div className="relative flex-1">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onConnect={onConnect}
+          isValidConnection={isValidConnection}
+          deleteKeyCode={['Backspace', 'Delete']}
+          fitView
+          fitViewOptions={{ padding: 0.22 }}
+          proOptions={{ hideAttribution: true }}
+        >
+          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#272730" />
+          <Controls
+            showInteractive={false}
+            className="!border-[#2E2E37] !bg-[#18181C] [&>button]:!border-[#2E2E37] [&>button]:!bg-[#18181C] [&>button]:!text-[#A1A1AA]"
+          />
+        </ReactFlow>
 
-              <div className="mb-4 flex flex-wrap items-center gap-2">
-                <div className="flex rounded-lg border border-[#2E2E35] bg-[#131316] p-1">
-                  {(['generate', 'edit'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setMode(m)}
-                      className={`cursor-pointer rounded-md px-3 py-1 text-[13px] ${
-                        mode === m
-                          ? 'bg-[#2A2A32] font-medium text-[#F2F2F5]'
-                          : 'text-[#8E8E98] hover:text-[#D4D4DC]'
-                      }`}
-                    >
-                      {m === 'generate' ? '无图起手' : '原图减法重绘'}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex rounded-lg border border-[#2E2E35] bg-[#131316] p-1 font-mono">
-                  {(['novelai_v5', 'natural'] as const).map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => setSyntax(s)}
-                      className={`cursor-pointer rounded-md px-3 py-1 text-[13px] ${
-                        syntax === s
-                          ? 'bg-[#2A2A32] font-medium text-[#F2F2F5]'
-                          : 'text-[#8E8E98] hover:text-[#D4D4DC]'
-                      }`}
-                    >
-                      {s === 'novelai_v5' ? 'NovelAI V5' : 'Nano Banana'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex gap-2.5">
-                <input
-                  type="text"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="描述角色、服饰与配饰..."
-                  className="flex-1 rounded-lg border border-[#32323A] bg-[#121214] px-3.5 py-2.5 text-[14px] text-[#F2F2F5] placeholder-[#65656E] focus:border-[#52525B] focus:outline-none"
+        {/* Bottom Legend + Hardware Telemetry Pill */}
+        <div className="pointer-events-none absolute right-4 bottom-4 left-14 z-10 flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[#2A2A32] bg-[#18181C]/92 px-3 py-1.5 text-[11px] text-[#A1A1AA] backdrop-blur-md">
+            {(
+              [
+                ['board', '板卡规格'],
+                ['image', '图像'],
+                ['mask', '二值掩膜'],
+                ['stack', '物理三层'],
+                ['hardware', '硬件扩展'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <span key={k} className="flex items-center gap-1.5">
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: PORT_COLORS[k] }}
                 />
-                <button
-                  type="button"
-                  onClick={handleCompile}
-                  disabled={compiling}
-                  className="cursor-pointer rounded-lg bg-[#F2F2F5] px-4 py-2.5 text-[14px] font-medium text-[#141416] hover:bg-white disabled:opacity-50"
-                >
-                  {compiling ? '编译中...' : '生成配方'}
-                </button>
-              </div>
+                <span>{lbl}</span>
+              </span>
+            ))}
+            <span className="text-[#52525B]">· 选中连线按 Delete 可断开重连</span>
+          </div>
 
-              {compiled && (
-                <div className="mt-5 max-h-[340px] space-y-3 overflow-y-auto pr-1">
-                  <div className="rounded-xl border border-[#2C2C33] bg-[#131316] p-3.5">
-                    <div className="mb-1.5 flex items-center justify-between font-mono text-[12px] text-[#A1A1AA]">
-                      <span>BASE PROMPT · 线宽 ≥ {compiled.min_printable_line_mm}mm</span>
-                      <button
-                        type="button"
-                        onClick={() => copyText('base', compiled.prompt)}
-                        className="flex cursor-pointer items-center gap-1 text-[#F2F2F5]"
-                      >
-                        {copiedKey === 'base' ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                        复制
-                      </button>
-                    </div>
-                    <p className="font-mono text-[12px] leading-relaxed text-[#D4D4DC]">
-                      {compiled.prompt}
-                    </p>
-                  </div>
+          {hwTelemetry && (
+            <div className="flex items-center gap-2 rounded-lg border border-violet-500/40 bg-violet-950/75 px-3 py-1.5 font-mono text-[11px] text-violet-200 backdrop-blur-md">
+              <Cpu className="h-3.5 w-3.5 text-violet-300" />
+              <span>
+                NFC {String(hwTelemetry.chip)} · {String(hwTelemetry.turns)}T · L=
+                {String(hwTelemetry.inductance_uh)}µH · f₀≈{String(hwTelemetry.resonant_mhz_50pf)}
+                MHz
+              </span>
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+            </div>
+          )}
 
-                  {compiled.character_prompt && (
-                    <div className="rounded-xl border border-[#2C2C33] bg-[#131316] p-3.5">
-                      <div className="mb-1.5 flex items-center justify-between font-mono text-[12px] text-[#A1A1AA]">
-                        <span>CHARACTER SLOT</span>
-                        <button
-                          type="button"
-                          onClick={() => copyText('char', compiled.character_prompt!)}
-                          className="flex cursor-pointer items-center gap-1 text-[#F2F2F5]"
-                        >
-                          {copiedKey === 'char' ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          复制
-                        </button>
-                      </div>
-                      <p className="font-mono text-[12px] text-[#D4D4DC]">
-                        {compiled.character_prompt}
-                      </p>
-                    </div>
-                  )}
-
-                  {compiled.undesired_content && (
-                    <div className="rounded-xl border border-[#2C2C33] bg-[#131316] p-3.5">
-                      <div className="mb-1.5 flex items-center justify-between font-mono text-[12px] text-[#A1A1AA]">
-                        <span>UNDESIRED CONTENT</span>
-                        <button
-                          type="button"
-                          onClick={() => copyText('uc', compiled.undesired_content!)}
-                          className="flex cursor-pointer items-center gap-1 text-[#F2F2F5]"
-                        >
-                          {copiedKey === 'uc' ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          复制
-                        </button>
-                      </div>
-                      <p className="font-mono text-[12px] leading-relaxed text-[#8E8E98]">
-                        {compiled.undesired_content}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+          {Object.values(traces).some((t) => t.status === 'error') && (
+            <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/80 px-3 py-1.5 text-[11px] text-rose-200">
+              <AlertCircle className="h-3.5 w-3.5" />
+              <span>存在未连接或报错节点</span>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

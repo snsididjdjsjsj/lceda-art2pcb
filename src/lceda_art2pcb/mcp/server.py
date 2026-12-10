@@ -42,6 +42,13 @@ from lceda_art2pcb.pipeline import (
 )
 from lceda_art2pcb.rules.coupon_rules import auto_fix_spec, evaluate_preflight
 from lceda_art2pcb.stylize import build_pcb_stylize_prompt, get_stylizer_provider
+from lceda_art2pcb.workflow import (
+    WorkflowGraph,
+    build_flagship_templates,
+    compile_nl_workflow_edit,
+    execute_workflow_graph,
+    get_node_catalog,
+)
 
 
 def _to_json(payload: Any) -> str:
@@ -347,6 +354,64 @@ def create_mcp_server() -> _McpServerCls:
             return _to_json(report.model_dump(mode="json"))
         except Exception as exc:
             return _to_json({"overall": "FAIL", "error": str(exc)})
+
+    @mcp.tool()
+    def list_workflow_templates() -> str:
+        """列出 LCEDA-Art2PCB 可执行 DAG 节点目录与 4 套内置旗舰工作流模板（含 NFC 硬件模块）。"""
+        tpls = build_flagship_templates()
+        return _to_json(
+            {
+                "nodes": get_node_catalog(),
+                "templates": {k: v.model_dump(mode="json") for k, v in tpls.items()},
+            }
+        )
+
+    @mcp.tool()
+    def run_art2pcb_workflow(
+        output_dir: str,
+        template_id: str = "endfield_nfc_badge",
+        front_image: str | None = None,
+        back_image: str | None = None,
+        graph_json: str | None = None,
+        nl_instruction: str | None = None,
+        build_eprj3: bool = False,
+    ) -> str:
+        """执行可执行 PCB 艺术与硬件 DAG 工作流。
+
+        支持自定义图、自然语言改图、NFC 线圈与 .eprj3 构建。
+        """
+        try:
+            repo_root = Path(__file__).resolve().parents[3]
+            if graph_json:
+                graph = WorkflowGraph.model_validate_json(graph_json)
+            else:
+                tpls = build_flagship_templates(
+                    front_path=front_image or "assets/demos/demo_endfield_vertical.jpg",
+                    back_path=back_image,
+                )
+                graph = tpls.get(template_id) or tpls["dual_enig_eyes"]
+
+            actions: list[str] = []
+            if nl_instruction:
+                graph, actions = compile_nl_workflow_edit(
+                    nl_instruction,
+                    graph,
+                    front_path=front_image or "assets/demos/demo_endfield_vertical.jpg",
+                    back_path=back_image,
+                )
+
+            out = Path(output_dir).resolve()
+            res = execute_workflow_graph(
+                graph,
+                repo_root=repo_root,
+                session_dir=out,
+                session_url_prefix=str(out),
+                ppmm=18.0 if build_eprj3 else 14.0,
+                build_eprj3=build_eprj3,
+            )
+            return _to_json({"nl_actions": actions, **res})
+        except Exception as exc:
+            return _to_json({"ok": False, "error": str(exc)})
 
     @mcp.tool()
     def open_in_lceda(

@@ -24,9 +24,9 @@ from lceda_art2pcb.stylize import build_pcb_stylize_prompt, get_stylizer_provide
 def _create_synthetic_artwork(path: Path, *, with_noise: bool = False) -> Path:
     img = Image.new("RGB", (1200, 800), (242, 242, 246))
     draw = ImageDraw.Draw(img)
-    # Crisp dark ink outlines + vivid focal accent emblem (high chroma -> ENIG gold)
+    # Crisp dark ink outlines + metallic gold focal accent emblem (ENIG gold)
     draw.ellipse((300, 140, 900, 660), fill=(248, 245, 242), outline=(18, 18, 22), width=10)
-    draw.rectangle((440, 280, 760, 520), fill=(235, 75, 145), outline=(18, 18, 22), width=8)
+    draw.rectangle((440, 280, 760, 520), fill=(232, 182, 54), outline=(18, 18, 22), width=8)
     if with_noise:
         arr = np.asarray(img).copy()
         rng = np.random.default_rng(42)

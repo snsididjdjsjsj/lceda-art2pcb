@@ -51,6 +51,13 @@ from lceda_art2pcb.stylize import (
     ComfyUINovelStudioProvider,
     build_pcb_stylize_prompt,
 )
+from lceda_art2pcb.workflow import (
+    WorkflowGraph,
+    build_flagship_templates,
+    compile_nl_workflow_edit,
+    execute_workflow_graph,
+    get_node_catalog,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WEB_SESSIONS_DIR = REPO_ROOT / "work" / "web_sessions"
@@ -219,6 +226,18 @@ class BuildRequest(PreviewRequest):
 
 class OpenRequest(BaseModel):
     project_dir: str
+
+
+class WorkflowRunRequest(BaseModel):
+    graph: WorkflowGraph
+    build_eprj3: bool = False
+
+
+class WorkflowNlEditRequest(BaseModel):
+    instruction: str
+    graph: WorkflowGraph
+    front_path: str = "assets/demos/demo_endfield_vertical.jpg"
+    back_path: str | None = None
 
 
 def _resolve_safe_path(raw: str) -> Path:
@@ -774,6 +793,52 @@ def create_app() -> FastAPI:
             "checklist_markdown": checklist_text,
             "notes": ver.honest_boundaries,
         }
+
+    @app.get("/api/workflow/catalog")
+    def api_workflow_catalog(
+        front_path: str = "assets/demos/demo_endfield_vertical.jpg",
+        back_path: str | None = None,
+    ) -> dict[str, Any]:
+        templates = build_flagship_templates(front_path=front_path, back_path=back_path)
+        return {
+            "ok": True,
+            "nodes": get_node_catalog(),
+            "templates": {k: v.model_dump(mode="json") for k, v in templates.items()},
+        }
+
+    @app.post("/api/workflow/nl_edit")
+    def api_workflow_nl_edit(req: WorkflowNlEditRequest) -> dict[str, Any]:
+        updated, actions = compile_nl_workflow_edit(
+            req.instruction,
+            req.graph,
+            front_path=req.front_path,
+            back_path=req.back_path,
+        )
+        return {
+            "ok": True,
+            "actions": actions,
+            "graph": updated.model_dump(mode="json"),
+        }
+
+    @app.post("/api/workflow/run")
+    def api_workflow_run(req: WorkflowRunRequest) -> dict[str, Any]:
+        run_id = f"dag_{uuid.uuid4().hex[:8]}"
+        out_dir = WEB_SESSIONS_DIR / run_id
+        with _PIPELINE_LOCK:
+            res = execute_workflow_graph(
+                req.graph,
+                repo_root=REPO_ROOT,
+                session_dir=out_dir,
+                session_url_prefix=f"/sessions/{run_id}",
+                ppmm=14.0,
+                build_eprj3=req.build_eprj3,
+            )
+        if req.build_eprj3 and res.get("build"):
+            b = res["build"]
+            if b.get("zip_name"):
+                b["zip_url"] = f"/api/download/{run_id}/{b['zip_name']}"
+            b["build_id"] = run_id
+        return {"run_id": run_id, **res}
 
     @app.get("/api/download/{build_id}/{filename}")
     def api_download(build_id: str, filename: str) -> FileResponse:

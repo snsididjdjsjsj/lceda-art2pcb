@@ -36,7 +36,6 @@ import type {
   PcbMaterial,
   SideGoldConfig,
   StatusPayload,
-  StylizeResponse,
   TextMaterial,
   TextOverlayItem,
   ViewportMode,
@@ -768,27 +767,6 @@ export default function App() {
     }
   };
 
-  const handleCompilePrompt = async (
-    subject: string,
-    syntax: 'novelai_v5' | 'natural',
-    mode: 'generate' | 'edit'
-  ): Promise<StylizeResponse | null> => {
-    const resp = await fetch('/api/stylize', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        preset_id: presetId,
-        mode,
-        syntax,
-        subject,
-        width_mm: widthMm,
-        height_mm: heightMm,
-      }),
-    });
-    if (!resp.ok) return null;
-    return (await resp.json()) as StylizeResponse;
-  };
-
   const handleBuildProject = async () => {
     setDrawerOpen(true);
     setBuilding(true);
@@ -1202,43 +1180,23 @@ export default function App() {
 
               {viewMode === 'pipeline' && (
                 <WorkflowCanvas
-                  presetId={presetId}
-                  onSelectPreset={(p) => {
-                    const nextThick =
-                      p === 'cyber_translucent' ? 0.8 : thicknessMm === 0.8 ? 1.6 : thicknessMm;
-                    setPresetId(p);
-                    setThicknessMm(nextThick);
-                    runLivePreview(undefined, undefined, `${frontLabel} · ${p}`, {
-                      preset: p,
-                      thickness: nextThick,
-                    });
+                  frontPath={frontPath}
+                  backPath={backPath}
+                  onSyncDagResult={(res) => {
+                    setLayers(res.layers);
+                    setSummary(res.summary);
+                    setAuditScore(res.auditScore);
+                    setPresetId(res.presetId);
+                    setWidthMm(res.widthMm);
+                    setHeightMm(res.heightMm);
+                    setHasBack(res.hasBack);
+                    setDirty(false);
                   }}
-                  widthMm={widthMm}
-                  heightMm={heightMm}
-                  thicknessMm={thicknessMm}
-                  minFeatureMm={minFeatureMm}
-                  shape={shape}
-                  addHole={addHole}
-                  showOrderId={showOrderId}
-                  onChangeShape={(s) => {
-                    setShape(s);
-                    setDirty(true);
+                  onSyncDagBuild={(bRes) => {
+                    setBuildResult(bRes);
+                    setBuildError(null);
+                    setDrawerOpen(true);
                   }}
-                  onChangeAddHole={(v) => {
-                    setAddHole(v);
-                    setDirty(true);
-                  }}
-                  onToggleOrderId={() => setShowOrderId((v) => !v)}
-                  layers={layers}
-                  frontLabel={frontLabel}
-                  auditScore={auditScore}
-                  summary={summary}
-                  isRendering={isRendering}
-                  comfyOnline={Boolean(status?.comfyui_novel_studio_online)}
-                  onUploadFile={handleUploadFile}
-                  onRunPreview={() => runLivePreview()}
-                  onRunBuild={handleBuildProject}
-                  onCompilePrompt={handleCompilePrompt}
                 />
               )}
             </div>
