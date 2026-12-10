@@ -25,6 +25,15 @@ class BoardShape(StrEnum):
     CONTOUR = "contour"
 
 
+class GoldStrategy(StrEnum):
+    """ENIG gold placement decision strategy for black-gold PCB art."""
+
+    AUTO_GOLD = "auto_gold"  # Classic genuine gold & dark-field emblems
+    HERO_CHROMA = "hero_chroma"  # Highest-chroma non-skin focal accent -> ENIG gold
+    FRAME_ONLY = "frame_only"  # Pure B&W character + precision industrial gold corner frame
+    NONE = "none"  # Pure monochrome matte-black & white silkscreen print
+
+
 class CheckSeverity(StrEnum):
     """Validation issue severity."""
 
@@ -77,6 +86,11 @@ class DesignSpec(BaseModel):
     min_feature_mm: float = Field(default=0.18, ge=0.05, le=2.0)
     mirror_back_once: bool = True
     back_label_text: str | None = None
+    gold_strategy: GoldStrategy = GoldStrategy.AUTO_GOLD
+    gold_target_rgb: tuple[int, int, int] | None = None
+    gold_tolerance: float = Field(default=28.0, ge=8.0, le=75.0)
+    gold_add_mask_path: Path | None = None
+    gold_erase_mask_path: Path | None = None
 
     @field_validator("project_name")
     @classmethod

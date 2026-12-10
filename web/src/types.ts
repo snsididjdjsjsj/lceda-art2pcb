@@ -5,6 +5,7 @@ export type CraftPresetId =
   | 'halftone_retro';
 
 export type BoardShape = 'rounded_rect' | 'contour';
+export type GoldStrategy = 'auto_gold' | 'hero_chroma' | 'frame_only' | 'none';
 export type ViewportMode = '3d' | '2d' | 'pipeline';
 export type LightingRig = 'studio' | 'gallery' | 'backlit';
 export type OrderIdCorner = 'bottom_right' | 'bottom_left' | 'top_right' | 'top_left';

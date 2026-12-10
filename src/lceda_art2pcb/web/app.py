@@ -2,21 +2,31 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel
 
 from lceda_art2pcb.bridge.cli_runner import LcedaCliRunner
 from lceda_art2pcb.bridge.project_builder import open_project_in_lceda
-from lceda_art2pcb.domain.models import BoardConfig, BoardShape, CraftPresetId, DesignSpec
+from lceda_art2pcb.domain.models import (
+    BoardConfig,
+    BoardShape,
+    CraftPresetId,
+    DesignSpec,
+    GoldStrategy,
+)
 from lceda_art2pcb.domain.presets import get_preset, list_presets
 from lceda_art2pcb.orchestrator import run_build_pipeline
 from lceda_art2pcb.pipeline import (
@@ -80,6 +90,36 @@ class PreviewRequest(BaseModel):
     free_coupon_mode: bool = True
     min_feature_mm: float = 0.18
     auto_fix: bool = True
+    gold_strategy: GoldStrategy = GoldStrategy.AUTO_GOLD
+    gold_target_rgb: list[int] | None = None
+    gold_tolerance: float = 28.0
+    gold_add_mask_b64: str | None = None
+    gold_erase_mask_b64: str | None = None
+
+
+def _decode_mask_b64(b64_data: str | None) -> np.ndarray | None:
+    if not b64_data:
+        return None
+    raw = b64_data.split(",", 1)[1] if "," in b64_data else b64_data
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(raw)))
+        if img.mode == "RGBA":
+            arr = np.asarray(img)[:, :, 3]
+        else:
+            arr = np.asarray(img.convert("L"))
+        return arr if np.any(arr > 20) else None
+    except Exception:
+        return None
+
+
+def _parse_rgb(rgb_list: list[int] | None) -> tuple[int, int, int] | None:
+    if not rgb_list or len(rgb_list) != 3:
+        return None
+    return (
+        max(0, min(255, int(rgb_list[0]))),
+        max(0, min(255, int(rgb_list[1]))),
+        max(0, min(255, int(rgb_list[2]))),
+    )
 
 
 class BuildRequest(PreviewRequest):
@@ -292,14 +332,29 @@ def create_app() -> FastAPI:
         preview_ppmm = 14.0
         front_art = prepare_artwork(front_p, spec.board, ppmm=preview_ppmm)
         comp_f = analyze_image_complexity(front_art.rgb, front_art.board_mask, spec.preset_id)
-        masks_f = split_craft_layers(front_art, spec.preset_id, min_feature_mm=spec.min_feature_mm)
+        add_mask = _decode_mask_b64(req.gold_add_mask_b64)
+        erase_mask = _decode_mask_b64(req.gold_erase_mask_b64)
+        target_rgb = _parse_rgb(req.gold_target_rgb)
+        masks_f = split_craft_layers(
+            front_art,
+            spec.preset_id,
+            min_feature_mm=spec.min_feature_mm,
+            gold_strategy=req.gold_strategy,
+            gold_target_rgb=target_rgb,
+            gold_tolerance=req.gold_tolerance,
+            gold_add_mask=add_mask,
+            gold_erase_mask=erase_mask,
+        )
 
         back_art = None
         masks_b = None
         if back_p is not None:
             back_art = prepare_artwork(back_p, spec.board, ppmm=preview_ppmm)
             masks_b = split_craft_layers(
-                back_art, spec.preset_id, min_feature_mm=spec.min_feature_mm
+                back_art,
+                spec.preset_id,
+                min_feature_mm=spec.min_feature_mm,
+                gold_strategy=req.gold_strategy,
             )
 
         geom = vectorize_artwork(
@@ -334,6 +389,20 @@ def create_app() -> FastAPI:
         front_p = _resolve_safe_path(req.front_path)
         back_p = _resolve_safe_path(req.back_path) if req.back_path else None
         preset_cfg = get_preset(req.preset_id)
+        build_id = f"build_{uuid.uuid4().hex[:8]}"
+        work_dir = WEB_SESSIONS_DIR / build_id
+        work_dir.mkdir(parents=True, exist_ok=True)
+        add_mask_path: Path | None = None
+        erase_mask_path: Path | None = None
+        add_arr = _decode_mask_b64(req.gold_add_mask_b64)
+        if add_arr is not None:
+            add_mask_path = work_dir / "user_gold_add.png"
+            Image.fromarray(add_arr, mode="L").save(add_mask_path)
+        erase_arr = _decode_mask_b64(req.gold_erase_mask_b64)
+        if erase_arr is not None:
+            erase_mask_path = work_dir / "user_gold_erase.png"
+            Image.fromarray(erase_arr, mode="L").save(erase_mask_path)
+
         spec = DesignSpec(
             project_name=req.project_name,
             preset_id=req.preset_id,
@@ -351,9 +420,12 @@ def create_app() -> FastAPI:
             front_image=front_p,
             back_image=back_p,
             back_label_text=req.back_label,
+            gold_strategy=req.gold_strategy,
+            gold_target_rgb=_parse_rgb(req.gold_target_rgb),
+            gold_tolerance=req.gold_tolerance,
+            gold_add_mask_path=add_mask_path,
+            gold_erase_mask_path=erase_mask_path,
         )
-        build_id = f"build_{uuid.uuid4().hex[:8]}"
-        work_dir = WEB_SESSIONS_DIR / build_id
         result = run_build_pipeline(
             spec,
             work_dir,

@@ -126,3 +126,61 @@ def test_web_studio_api_endpoints_and_live_preview(tmp_path: Path) -> None:
     assert up["orientation"] == "portrait"
     assert up["suggested_board_mm"][1] == 100.0
     assert up["suggested_board_mm"][0] == 60.0
+
+
+def test_gold_strategies_eyedropper_and_brush_overrides(tmp_path: Path) -> None:
+    import numpy as np
+
+    from lceda_art2pcb.domain.models import GoldStrategy
+
+    # Synthetic anime-like portrait: white skin/bg, dark hair/dress, vibrant pink drink accent
+    img = Image.new("RGB", (480, 640), (248, 248, 250))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 260, 220, 600), fill=(22, 22, 26))  # dark outfit
+    draw.ellipse((270, 120, 410, 260), fill=(248, 72, 168))  # vibrant pink glowing drink!
+    src = tmp_path / "pink_accent.png"
+    img.save(src)
+
+    board = BoardConfig(width_mm=60.0, height_mm=80.0, thickness_mm=1.6)
+    art = prepare_artwork(src, board, ppmm=10.0)
+
+    m_none = split_craft_layers(
+        art, CraftPresetId.BLACK_GOLD_ENIG, gold_strategy=GoldStrategy.NONE
+    )
+    assert m_none.dfm_stats.gold_ratio == 0.0
+
+    m_frame = split_craft_layers(
+        art, CraftPresetId.BLACK_GOLD_ENIG, gold_strategy=GoldStrategy.FRAME_ONLY
+    )
+    assert m_frame.dfm_stats.gold_ratio > 0.005
+
+    m_hero = split_craft_layers(
+        art, CraftPresetId.BLACK_GOLD_ENIG, gold_strategy=GoldStrategy.HERO_CHROMA
+    )
+    assert m_hero.dfm_stats.gold_ratio > 0.01
+
+    # Eyedropper picks exact pink RGB(248, 72, 168) -> maps pink circle to gold
+    m_pick = split_craft_layers(
+        art, CraftPresetId.BLACK_GOLD_ENIG, gold_target_rgb=(248, 72, 168), gold_tolerance=30.0
+    )
+    assert m_pick.dfm_stats.gold_ratio > 0.01
+
+    # Brush add + eraser remove
+    h, w = art.board_mask.shape
+    add_m = np.zeros((h, w), dtype=np.uint8)
+    add_m[60:110, 60:110] = 255
+    m_add = split_craft_layers(
+        art,
+        CraftPresetId.BLACK_GOLD_ENIG,
+        gold_strategy=GoldStrategy.NONE,
+        gold_add_mask=add_m,
+    )
+    assert m_add.dfm_stats.gold_ratio > 0.002
+
+    m_erased = split_craft_layers(
+        art,
+        CraftPresetId.BLACK_GOLD_ENIG,
+        gold_target_rgb=(248, 72, 168),
+        gold_erase_mask=np.full((h, w), 255, dtype=np.uint8),
+    )
+    assert m_erased.dfm_stats.gold_ratio == 0.0

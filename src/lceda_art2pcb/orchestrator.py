@@ -80,8 +80,27 @@ def run_build_pipeline(
     complexity_front = analyze_image_complexity(
         front_art.rgb, front_art.board_mask, frozen_spec.preset_id
     )
+    import cv2
+
+    add_mask_arr = (
+        cv2.imread(str(frozen_spec.gold_add_mask_path), cv2.IMREAD_GRAYSCALE)
+        if frozen_spec.gold_add_mask_path and frozen_spec.gold_add_mask_path.exists()
+        else None
+    )
+    erase_mask_arr = (
+        cv2.imread(str(frozen_spec.gold_erase_mask_path), cv2.IMREAD_GRAYSCALE)
+        if frozen_spec.gold_erase_mask_path and frozen_spec.gold_erase_mask_path.exists()
+        else None
+    )
     front_masks = split_craft_layers(
-        front_art, frozen_spec.preset_id, min_feature_mm=frozen_spec.min_feature_mm
+        front_art,
+        frozen_spec.preset_id,
+        min_feature_mm=frozen_spec.min_feature_mm,
+        gold_strategy=frozen_spec.gold_strategy,
+        gold_target_rgb=frozen_spec.gold_target_rgb,
+        gold_tolerance=frozen_spec.gold_tolerance,
+        gold_add_mask=add_mask_arr,
+        gold_erase_mask=erase_mask_arr,
     )
 
     back_art = None

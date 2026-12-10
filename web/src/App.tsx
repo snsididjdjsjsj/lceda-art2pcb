@@ -26,6 +26,7 @@ import type {
   CraftPresetId,
   DemoItem,
   GeometrySummary,
+  GoldStrategy,
   HistorySnapshot,
   LayerUrls,
   OrderIdCorner,
@@ -71,6 +72,14 @@ export default function App() {
 
   const [showOrderId, setShowOrderId] = useState(true);
   const [orderIdCorner, setOrderIdCorner] = useState<OrderIdCorner>('bottom_right');
+
+  // ENIG Gold placement strategy + 2D eyedropper/brush/eraser state
+  const [goldStrategy, setGoldStrategy] = useState<GoldStrategy>('auto_gold');
+  const [goldTargetRgb, setGoldTargetRgb] = useState<[number, number, number] | null>(null);
+  const [goldTolerance, setGoldTolerance] = useState(28);
+  const [goldAddMaskB64, setGoldAddMaskB64] = useState<string | null>(null);
+  const [goldEraseMaskB64, setGoldEraseMaskB64] = useState<string | null>(null);
+  const [goldToolRequestSeq, setGoldToolRequestSeq] = useState(0);
 
   const [frontPath, setFrontPath] = useState('assets/demos/demo_black_gold_front.jpg');
   const [backPath, setBackPath] = useState<string | null>('assets/demos/demo_black_gold_back.jpg');
@@ -136,6 +145,10 @@ export default function App() {
       setAuditScore(demo.audit_score);
       setSummary(demo.summary);
       setFrontComplexity(null);
+      setGoldStrategy('auto_gold');
+      setGoldTargetRgb(null);
+      setGoldAddMaskB64(null);
+      setGoldEraseMaskB64(null);
       setProjectName(`ArtPCB_${demo.id}`);
       setDirty(false);
 
@@ -304,6 +317,11 @@ export default function App() {
         preset?: CraftPresetId;
         shape?: BoardShape;
         thickness?: number;
+        goldStrategy?: GoldStrategy;
+        goldTargetRgb?: [number, number, number] | null;
+        goldTolerance?: number;
+        goldAddMaskB64?: string | null;
+        goldEraseMaskB64?: string | null;
       }
     ) => {
       const effFront = overrideFront ?? frontPath;
@@ -313,6 +331,16 @@ export default function App() {
       const effPreset = overrides?.preset ?? presetId;
       const effShape = overrides?.shape ?? shape;
       const effThick = overrides?.thickness ?? thicknessMm;
+      const effGoldStrat = overrides?.goldStrategy ?? goldStrategy;
+      const effGoldRgb =
+        overrides && 'goldTargetRgb' in overrides ? overrides.goldTargetRgb : goldTargetRgb;
+      const effGoldTol = overrides?.goldTolerance ?? goldTolerance;
+      const effAddMask =
+        overrides && 'goldAddMaskB64' in overrides ? overrides.goldAddMaskB64 : goldAddMaskB64;
+      const effEraseMask =
+        overrides && 'goldEraseMaskB64' in overrides
+          ? overrides.goldEraseMaskB64
+          : goldEraseMaskB64;
 
       const cacheKey = JSON.stringify([
         effFront,
@@ -325,10 +353,16 @@ export default function App() {
         minFeatureMm,
         addHole,
         holeDia,
+        effGoldStrat,
+        effGoldRgb,
+        effGoldTol,
+        effAddMask ? effAddMask.length : 0,
+        effEraseMask ? effEraseMask.length : 0,
       ]);
 
-      // 0ms instant hit when toggling back to an already-computed craft!
-      const cached = previewCacheRef.current.get(cacheKey);
+      // Skip cache when manual brush masks are actively edited so every stroke reflects immediately
+      const hasBrushMasks = Boolean(effAddMask || effEraseMask);
+      const cached = !hasBrushMasks ? previewCacheRef.current.get(cacheKey) : undefined;
       if (cached) {
         previewAbortRef.current?.abort();
         setLayers(cached.layers);
@@ -369,6 +403,11 @@ export default function App() {
             hole_diameter_mm: holeDia,
             free_coupon_mode: true,
             auto_fix: true,
+            gold_strategy: effGoldStrat,
+            gold_target_rgb: effGoldRgb,
+            gold_tolerance: effGoldTol,
+            gold_add_mask_b64: effAddMask,
+            gold_erase_mask_b64: effEraseMask,
           }),
         });
         if (!resp.ok || reqId !== previewReqIdRef.current) return;
@@ -443,6 +482,11 @@ export default function App() {
       shape,
       addHole,
       holeDia,
+      goldStrategy,
+      goldTargetRgb,
+      goldTolerance,
+      goldAddMaskB64,
+      goldEraseMaskB64,
       pushSnapshot,
     ]
   );
@@ -463,6 +507,9 @@ export default function App() {
       setProjectName(safeProj);
       setFrontPath(data.path);
       setFrontLabel(cleanName);
+      setGoldTargetRgb(null);
+      setGoldAddMaskB64(null);
+      setGoldEraseMaskB64(null);
       if (data.complexity) setFrontComplexity(data.complexity as ComplexityReport);
 
       const nextBack =
@@ -540,6 +587,11 @@ export default function App() {
           free_coupon_mode: true,
           auto_fix: true,
           run_drc: true,
+          gold_strategy: goldStrategy,
+          gold_target_rgb: goldTargetRgb,
+          gold_tolerance: goldTolerance,
+          gold_add_mask_b64: goldAddMaskB64,
+          gold_erase_mask_b64: goldEraseMaskB64,
         }),
       });
       if (!resp.ok) {
@@ -785,6 +837,7 @@ export default function App() {
 
               {viewMode === '2d' && (
                 <CadInspector2D
+                  presetId={presetId}
                   widthMm={widthMm}
                   heightMm={heightMm}
                   layers={layers}
@@ -794,6 +847,33 @@ export default function App() {
                   onToggleOrderId={() => setShowOrderId((v) => !v)}
                   onChangeOrderIdCorner={setOrderIdCorner}
                   externalFlipSeq={flipSeq}
+                  onPickGoldRgb={(rgb) => {
+                    setGoldTargetRgb(rgb);
+                    runLivePreview(undefined, undefined, `${frontLabel} · 吸管沉金`, {
+                      goldTargetRgb: rgb,
+                    });
+                  }}
+                  onCommitGoldMasks={(addB64, eraseB64) => {
+                    setGoldAddMaskB64(addB64);
+                    setGoldEraseMaskB64(eraseB64);
+                    runLivePreview(undefined, undefined, `${frontLabel} · 手绘沉金`, {
+                      goldAddMaskB64: addB64,
+                      goldEraseMaskB64: eraseB64,
+                    });
+                  }}
+                  onClearAllGoldEdits={() => {
+                    setGoldTargetRgb(null);
+                    setGoldAddMaskB64(null);
+                    setGoldEraseMaskB64(null);
+                    runLivePreview(undefined, undefined, `${frontLabel} · 重置沉金`, {
+                      goldTargetRgb: null,
+                      goldAddMaskB64: null,
+                      goldEraseMaskB64: null,
+                    });
+                    toast('已清空手绘沉金修正与吸管选色');
+                  }}
+                  hasManualGoldEdits={Boolean(goldTargetRgb || goldAddMaskB64 || goldEraseMaskB64)}
+                  goldToolRequestSeq={goldToolRequestSeq}
                 />
               )}
 
@@ -864,6 +944,45 @@ export default function App() {
                   preset: p,
                   thickness: nextThick,
                 });
+              }}
+              goldStrategy={goldStrategy}
+              onSelectGoldStrategy={(g) => {
+                setGoldStrategy(g);
+                setGoldTargetRgb(null);
+                runLivePreview(undefined, undefined, `${frontLabel} · ${g}`, {
+                  goldStrategy: g,
+                  goldTargetRgb: null,
+                });
+              }}
+              goldTargetRgb={goldTargetRgb}
+              goldTolerance={goldTolerance}
+              onChangeGoldTolerance={(tol) => {
+                setGoldTolerance(tol);
+                if (goldTargetRgb) {
+                  runLivePreview(undefined, undefined, `${frontLabel} · 吸管沉金`, {
+                    goldTolerance: tol,
+                  });
+                }
+              }}
+              onClearGoldTarget={() => {
+                setGoldTargetRgb(null);
+                runLivePreview(undefined, undefined, `${frontLabel} · ${goldStrategy}`, {
+                  goldTargetRgb: null,
+                });
+              }}
+              hasManualGoldEdits={Boolean(goldAddMaskB64 || goldEraseMaskB64)}
+              onClearManualGoldEdits={() => {
+                setGoldAddMaskB64(null);
+                setGoldEraseMaskB64(null);
+                runLivePreview(undefined, undefined, `${frontLabel} · 重置沉金`, {
+                  goldAddMaskB64: null,
+                  goldEraseMaskB64: null,
+                });
+                toast('已清空 2D 手绘沉金');
+              }}
+              onJumpTo2dGoldTools={() => {
+                setViewMode('2d');
+                setGoldToolRequestSeq((s) => s + 1);
               }}
               widthMm={widthMm}
               heightMm={heightMm}

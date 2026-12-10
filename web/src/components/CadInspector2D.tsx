@@ -10,10 +10,19 @@ import {
   EyeOff,
   FlipHorizontal2,
   MoveHorizontal,
+  Hand,
+  Pipette,
+  Paintbrush,
+  Eraser,
+  RotateCcw,
 } from 'lucide-react';
-import type { LayerUrls, OrderIdCorner } from '../types';
+import { toast } from 'sonner';
+import type { CraftPresetId, LayerUrls, OrderIdCorner } from '../types';
+
+type Tool2D = 'pan' | 'eyedropper' | 'brush' | 'eraser';
 
 interface CadInspector2DProps {
+  presetId: CraftPresetId;
   widthMm: number;
   heightMm: number;
   layers: LayerUrls;
@@ -23,9 +32,15 @@ interface CadInspector2DProps {
   onToggleOrderId: () => void;
   onChangeOrderIdCorner: (c: OrderIdCorner) => void;
   externalFlipSeq: number;
+  onPickGoldRgb: (rgb: [number, number, number]) => void;
+  onCommitGoldMasks: (addB64: string | null, eraseB64: string | null) => void;
+  onClearAllGoldEdits: () => void;
+  hasManualGoldEdits: boolean;
+  goldToolRequestSeq: number;
 }
 
 export const CadInspector2D: React.FC<CadInspector2DProps> = ({
+  presetId,
   widthMm,
   heightMm,
   layers,
@@ -35,19 +50,33 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   onToggleOrderId,
   onChangeOrderIdCorner,
   externalFlipSeq,
+  onPickGoldRgb,
+  onCommitGoldMasks,
+  onClearAllGoldEdits,
+  hasManualGoldEdits,
+  goldToolRequestSeq,
 }) => {
   const boardRef = useRef<HTMLDivElement>(null);
+  const addCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const eraseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const displayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const srcImgRef = useRef<HTMLImageElement | null>(null);
 
   const [side, setSide] = useState<'front' | 'back'>('front');
+  const [tool, setTool] = useState<Tool2D>('pan');
+  const [brushMm, setBrushMm] = useState(5.0);
+
   const [zoom, setZoom] = useState(1.0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [draggingPan, setDraggingPan] = useState(false);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const paintingRef = useRef(false);
+  const lastPtRef = useRef<{ x: number; y: number } | null>(null);
   const dragStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
 
   const [splitCompare, setSplitCompare] = useState(true);
   const [splitPct, setSplitPct] = useState(50);
-  const [showDfmHeatmap, setShowDfmHeatmap] = useState(true);
+  const [showDfmHeatmap, setShowDfmHeatmap] = useState(false);
   const [layerVis, setLayerVis] = useState({ silk: true, gold: true, substrate: true });
   const [cursorInfo, setCursorInfo] = useState<{
     mmX: number;
@@ -56,12 +85,22 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
     pctY: number;
   } | null>(null);
 
+  const isBlackGoldFront = presetId === 'black_gold_enig' && side === 'front';
+
   useEffect(() => {
     if (externalFlipSeq === 0 || !hasBack) return;
     setSide((s) => (s === 'front' ? 'back' : 'front'));
   }, [externalFlipSeq, hasBack]);
 
-  const baseWidthPx = 580;
+  useEffect(() => {
+    if (goldToolRequestSeq > 0 && presetId === 'black_gold_enig') {
+      setSide('front');
+      setTool('eyedropper');
+      setSplitCompare(false);
+    }
+  }, [goldToolRequestSeq, presetId]);
+
+  const baseWidthPx = 560;
   const aspect = Math.max(0.4, Math.min(2.6, widthMm / Math.max(10, heightMm)));
   const boardW = aspect >= 1 ? baseWidthPx : Math.round(baseWidthPx * aspect);
   const boardH = aspect >= 1 ? Math.round(baseWidthPx / aspect) : baseWidthPx;
@@ -72,6 +111,140 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   const silkUrl = isBack ? layers.back_silk : layers.front_silk;
   const sourceUrl = isBack ? layers.back_source : layers.front_source;
   const heatmapUrl = isBack ? layers.back_dfm_heatmap : layers.front_dfm_heatmap;
+
+  // Keep offscreen mask canvases initialized & cleared when board source changes
+  useEffect(() => {
+    const addC = document.createElement('canvas');
+    addC.width = boardW;
+    addC.height = boardH;
+    addCanvasRef.current = addC;
+
+    const erC = document.createElement('canvas');
+    erC.width = boardW;
+    erC.height = boardH;
+    eraseCanvasRef.current = erC;
+
+    const disp = displayCanvasRef.current;
+    if (disp) {
+      disp.width = boardW;
+      disp.height = boardH;
+      disp.getContext('2d')?.clearRect(0, 0, boardW, boardH);
+    }
+  }, [boardW, boardH, layers.front_source]);
+
+  // Preload aligned source image for accurate eyedropper RGB sampling
+  useEffect(() => {
+    if (!layers.front_source) {
+      srcImgRef.current = null;
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = layers.front_source;
+    img.onload = () => {
+      srcImgRef.current = img;
+    };
+  }, [layers.front_source]);
+
+  // Clear local overlay canvases whenever parent resets manual edits
+  useEffect(() => {
+    if (!hasManualGoldEdits) {
+      addCanvasRef.current?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
+      eraseCanvasRef.current?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
+      displayCanvasRef.current?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
+    }
+  }, [hasManualGoldEdits, boardW, boardH]);
+
+  const redrawOverlayPreview = () => {
+    const disp = displayCanvasRef.current;
+    const addC = addCanvasRef.current;
+    const erC = eraseCanvasRef.current;
+    if (!disp || !addC || !erC) return;
+    const ctx = disp.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, disp.width, disp.height);
+    // Subtle translucent gold tint where user painted add, faint rose tint where erased
+    ctx.save();
+    ctx.globalAlpha = 0.28;
+    ctx.drawImage(addC, 0, 0);
+    ctx.drawImage(erC, 0, 0);
+    ctx.restore();
+  };
+
+  const getLocalBoardPt = (clientX: number, clientY: number) => {
+    if (!boardRef.current) return null;
+    const rect = boardRef.current.getBoundingClientRect();
+    const x = ((clientX - rect.left) / rect.width) * boardW;
+    const y = ((clientY - rect.top) / rect.height) * boardH;
+    return { x, y, normX: (clientX - rect.left) / rect.width, normY: (clientY - rect.top) / rect.height };
+  };
+
+  const paintStrokeAt = (x: number, y: number, prev: { x: number; y: number } | null) => {
+    const addC = addCanvasRef.current;
+    const erC = eraseCanvasRef.current;
+    if (!addC || !erC) return;
+    const pxPerMm = boardW / Math.max(10, widthMm);
+    const radiusPx = Math.max(3, (brushMm * pxPerMm) / 2);
+
+    const isAdd = tool === 'brush';
+    const targetCtx = (isAdd ? addC : erC).getContext('2d')!;
+    const oppositeCtx = (isAdd ? erC : addC).getContext('2d')!;
+
+    // Draw stroke on target mask
+    targetCtx.save();
+    targetCtx.strokeStyle = isAdd ? '#E5BE4B' : '#F87171';
+    targetCtx.fillStyle = isAdd ? '#E5BE4B' : '#F87171';
+    targetCtx.lineWidth = radiusPx * 2;
+    targetCtx.lineCap = 'round';
+    targetCtx.lineJoin = 'round';
+    targetCtx.beginPath();
+    if (prev) {
+      targetCtx.moveTo(prev.x, prev.y);
+      targetCtx.lineTo(x, y);
+      targetCtx.stroke();
+    } else {
+      targetCtx.arc(x, y, radiusPx, 0, Math.PI * 2);
+      targetCtx.fill();
+    }
+    targetCtx.restore();
+
+    // Clear overlapping pixels from opposite mask so brush & eraser cleanly override each other
+    oppositeCtx.save();
+    oppositeCtx.globalCompositeOperation = 'destination-out';
+    oppositeCtx.lineWidth = radiusPx * 2;
+    oppositeCtx.lineCap = 'round';
+    oppositeCtx.beginPath();
+    if (prev) {
+      oppositeCtx.moveTo(prev.x, prev.y);
+      oppositeCtx.lineTo(x, y);
+      oppositeCtx.stroke();
+    } else {
+      oppositeCtx.arc(x, y, radiusPx, 0, Math.PI * 2);
+      oppositeCtx.fill();
+    }
+    oppositeCtx.restore();
+
+    redrawOverlayPreview();
+  };
+
+  const sampleEyedropperAt = (normX: number, normY: number) => {
+    const img = srcImgRef.current;
+    if (!img) {
+      toast.warning('当前样例暂无原图可供吸管采样');
+      return;
+    }
+    const tmp = document.createElement('canvas');
+    tmp.width = img.naturalWidth;
+    tmp.height = img.naturalHeight;
+    const ctx = tmp.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(img, 0, 0);
+    const px = Math.max(0, Math.min(img.naturalWidth - 1, Math.round(normX * img.naturalWidth)));
+    const py = Math.max(0, Math.min(img.naturalHeight - 1, Math.round(normY * img.naturalHeight)));
+    const d = ctx.getImageData(px, py, 1, 1).data;
+    onPickGoldRgb([d[0], d[1], d[2]]);
+    toast.success(`吸管已采样 RGB(${d[0]}, ${d[1]}, ${d[2]}) 并映射为沉金`);
+  };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -93,6 +266,21 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
       updateSplitFromClientX(e.clientX);
       return;
     }
+
+    if (isBlackGoldFront && tool !== 'pan') {
+      const pt = getLocalBoardPt(e.clientX, e.clientY);
+      if (pt && pt.normX >= 0 && pt.normX <= 1 && pt.normY >= 0 && pt.normY <= 1) {
+        if (tool === 'eyedropper') {
+          sampleEyedropperAt(pt.normX, pt.normY);
+          return;
+        }
+        paintingRef.current = true;
+        lastPtRef.current = { x: pt.x, y: pt.y };
+        paintStrokeAt(pt.x, pt.y, null);
+        return;
+      }
+    }
+
     setDraggingPan(true);
     dragStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
   };
@@ -100,6 +288,14 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (draggingSplit) {
       updateSplitFromClientX(e.clientX);
+      return;
+    }
+    if (paintingRef.current) {
+      const pt = getLocalBoardPt(e.clientX, e.clientY);
+      if (pt) {
+        paintStrokeAt(pt.x, pt.y, lastPtRef.current);
+        lastPtRef.current = { x: pt.x, y: pt.y };
+      }
       return;
     }
     if (draggingPan) {
@@ -111,6 +307,13 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (paintingRef.current) {
+      paintingRef.current = false;
+      lastPtRef.current = null;
+      const addB64 = addCanvasRef.current ? addCanvasRef.current.toDataURL('image/png') : null;
+      const eraseB64 = eraseCanvasRef.current ? eraseCanvasRef.current.toDataURL('image/png') : null;
+      onCommitGoldMasks(addB64, eraseB64);
+    }
     setDraggingPan(false);
     setDraggingSplit(false);
   };
@@ -142,16 +345,24 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
     onChangeOrderIdCorner(next);
   };
 
+  const canvasCursor = draggingSplit
+    ? 'cursor-ew-resize'
+    : isBlackGoldFront && tool !== 'pan'
+      ? 'cursor-crosshair'
+      : draggingPan
+        ? 'cursor-grabbing'
+        : 'cursor-grab';
+
   return (
     <div className="cad-grid-bg relative flex flex-1 flex-col overflow-hidden select-none">
-      {/* Clean 2D Toolbar */}
+      {/* Top 2D CAD Toolbar */}
       <div className="z-20 flex h-12 shrink-0 items-center justify-between border-b border-[#26262B] bg-[#18181B] px-4">
         <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={!hasBack}
             onClick={() => setSide((s) => (s === 'front' ? 'back' : 'front'))}
-            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#2F2F37] bg-[#222228] px-3 py-1.5 text-[13px] text-[#F2F2F5] hover:bg-[#2C2C34] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#2F2F37] bg-[#222228] px-3 py-1.5 text-[13px] whitespace-nowrap text-[#F2F2F5] hover:bg-[#2C2C34] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <FlipHorizontal2 className="h-3.5 w-3.5" />
             <span>{isBack ? '背面' : '正面'}</span>
@@ -161,7 +372,7 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
             type="button"
             disabled={!sourceUrl}
             onClick={() => setSplitCompare((v) => !v)}
-            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] transition-colors disabled:opacity-40 ${
+            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] whitespace-nowrap transition-colors disabled:opacity-40 ${
               splitCompare && sourceUrl
                 ? 'bg-[#F2F2F5] font-medium text-[#141416]'
                 : 'text-[#A1A1AA] hover:bg-[#24242B] hover:text-[#F2F2F5]'
@@ -174,7 +385,7 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
           <button
             type="button"
             onClick={() => setShowDfmHeatmap((v) => !v)}
-            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
+            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] whitespace-nowrap transition-colors ${
               showDfmHeatmap
                 ? 'bg-rose-500/20 font-medium text-rose-300'
                 : 'text-[#A1A1AA] hover:bg-[#24242B] hover:text-[#F2F2F5]'
@@ -187,7 +398,7 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
           <button
             type="button"
             onClick={onToggleOrderId}
-            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
+            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] whitespace-nowrap transition-colors ${
               showOrderId
                 ? 'bg-amber-500/15 font-medium text-amber-300'
                 : 'text-[#A1A1AA] hover:bg-[#24242B] hover:text-[#F2F2F5]'
@@ -200,7 +411,7 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
             <button
               type="button"
               onClick={cycleCorner}
-              className="cursor-pointer rounded-md border border-[#2F2F37] px-2.5 py-1 text-[12px] text-[#A1A1AA] hover:text-[#F2F2F5]"
+              className="cursor-pointer rounded-md border border-[#2F2F37] px-2.5 py-1 text-[12px] whitespace-nowrap text-[#A1A1AA] hover:text-[#F2F2F5]"
             >
               换角
             </button>
@@ -221,7 +432,7 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
                 key={l.k}
                 type="button"
                 onClick={() => setLayerVis((p) => ({ ...p, [l.k]: !p[l.k] }))}
-                className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[12px] ${
+                className={`flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 text-[12px] whitespace-nowrap ${
                   on ? 'bg-[#28282F] text-[#F2F2F5]' : 'text-[#65656E] line-through'
                 }`}
               >
@@ -266,6 +477,71 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
         </div>
       </div>
 
+      {/* Left Floating Point-to-Gold Tool Rail (Figma/Affinity style, black_gold front only!) */}
+      {isBlackGoldFront && (
+        <div className="absolute top-16 left-4 z-30 flex flex-col items-center gap-1 rounded-xl border border-[#2F2F37] bg-[#18181C]/95 p-1.5 shadow-xl backdrop-blur-md">
+          {(
+            [
+              { id: 'pan', label: '平移检视', icon: Hand },
+              { id: 'eyedropper', label: '吸管选金（点原图选色转沉金）', icon: Pipette },
+              { id: 'brush', label: '涂金笔（涂抹增加沉金，智能贴合线稿）', icon: Paintbrush },
+              { id: 'eraser', label: '擦金橡皮（一笔抹除误镀金）', icon: Eraser },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = tool === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={item.label}
+                onClick={() => {
+                  setTool(item.id);
+                  if (item.id === 'eyedropper') setSplitCompare(true);
+                  if (item.id === 'brush' || item.id === 'eraser') setSplitCompare(false);
+                }}
+                className={`flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors ${
+                  active
+                    ? 'bg-[#F2F2F5] text-[#141416]'
+                    : 'text-[#A1A1AA] hover:bg-[#26262E] hover:text-[#F2F2F5]'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+              </button>
+            );
+          })}
+
+          {(tool === 'brush' || tool === 'eraser') && (
+            <div className="mt-1 flex flex-col items-center gap-1 border-t border-[#2A2A32] pt-2 pb-1">
+              <span className="font-mono text-[10px] tabular-nums text-[#8E8E98]">
+                {brushMm.toFixed(0)}mm
+              </span>
+              <input
+                type="range"
+                min={2}
+                max={16}
+                step={1}
+                value={brushMm}
+                onChange={(e) => setBrushMm(Number(e.target.value))}
+                aria-label="笔刷直径"
+                className="studio-range w-14"
+              />
+            </div>
+          )}
+
+          {hasManualGoldEdits && (
+            <button
+              type="button"
+              title="清空手绘沉金与吸管"
+              onClick={onClearAllGoldEdits}
+              className="mt-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border-t border-[#2A2A32] text-[#A1A1AA] hover:bg-[#26262E] hover:text-rose-300"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Infinite Pan & Zoom CAD Canvas */}
       <div
         onWheel={handleWheel}
@@ -273,9 +549,7 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
-        className={`relative flex flex-1 items-center justify-center overflow-hidden ${
-          draggingSplit ? 'cursor-ew-resize' : draggingPan ? 'cursor-grabbing' : 'cursor-grab'
-        }`}
+        className={`relative flex flex-1 items-center justify-center overflow-hidden ${canvasCursor}`}
       >
         <div
           ref={boardRef}
@@ -328,10 +602,16 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
                 className="pointer-events-none absolute inset-0 h-full w-full object-contain opacity-90"
               />
             )}
+
+            {/* Live Gold Brush / Eraser Preview Canvas */}
+            <canvas
+              ref={displayCanvasRef}
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            />
           </div>
 
           {/* Precision CAD Cursor Crosshairs */}
-          {cursorInfo && !draggingSplit && (
+          {cursorInfo && !draggingSplit && tool === 'pan' && (
             <>
               <div
                 style={{ top: `${cursorInfo.pctY}%` }}
@@ -365,7 +645,6 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
                 PCB 实板
               </span>
 
-              {/* Directly Grabbable Vertical Split Bar + Handle */}
               <div
                 data-role="split-handle"
                 style={{ left: `${splitPct}%` }}
@@ -395,15 +674,16 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
       <div className="z-20 flex h-11 shrink-0 items-center justify-between border-t border-[#26262B] bg-[#18181B] px-5 text-[13px] text-[#A1A1AA]">
         <div className="flex items-center gap-4 font-mono tabular-nums">
           <span>
-            {cursorInfo
-              ? `X ${cursorInfo.mmX.toFixed(1)} mm · Y ${cursorInfo.mmY.toFixed(1)} mm`
-              : '滚轮缩放 · 拖拽平移 · 直接拖动卷帘中线'}
+            {tool === 'eyedropper'
+              ? '吸管模式：直接点击原图上的道具/眼睛/发饰将其映射为沉金'
+              : tool === 'brush'
+                ? '涂金笔：在板面涂抹增加沉金（松手自动贴合线稿矢量化）'
+                : tool === 'eraser'
+                  ? '擦金橡皮：一笔擦除不想要的误镀金区域'
+                  : cursorInfo
+                    ? `X ${cursorInfo.mmX.toFixed(1)} mm · Y ${cursorInfo.mmY.toFixed(1)} mm`
+                    : '滚轮缩放 · 拖拽平移 · 左侧工具栏支持吸管/涂金/擦金'}
           </span>
-          {showDfmHeatmap && (
-            <span className="hidden font-sans text-[12px] text-rose-300 md:inline">
-              红区 = 低于最小线宽特征
-            </span>
-          )}
         </div>
 
         {splitCompare && sourceUrl && (

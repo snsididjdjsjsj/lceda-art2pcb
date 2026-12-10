@@ -21,7 +21,7 @@ import numpy as np
 from PIL import Image
 from skimage.filters import apply_hysteresis_threshold
 
-from lceda_art2pcb.domain.models import CraftPresetId
+from lceda_art2pcb.domain.models import CraftPresetId, GoldStrategy
 from lceda_art2pcb.pipeline.preprocess import (
     PreparedArtwork,
     _extract_subject_alpha,
@@ -693,6 +693,19 @@ def _extract_semantic_gold_accents(
                 bg_vivid, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_c, k_c))
             )
             bg_vivid = cv2.bitwise_and(bg_vivid, bg_mask)
+            # Reject isolated border-touching background gaps (e.g. leg-to-edge pockets)
+            bh_img, bw_img = bg_vivid.shape
+            n_bg, lbl_bg, st_bg, _ = cv2.connectedComponentsWithStats(bg_vivid, connectivity=8)
+            filtered_bg = np.zeros_like(bg_vivid)
+            for cid in range(1, n_bg):
+                x, y, cw, ch, area = st_bg[cid]
+                touches_bottom_edge = (y + ch) >= bh_img - 4
+                is_tiny_corner = area < int(total_safe * 0.06) and (
+                    x <= 3 or (x + cw) >= bw_img - 3 or touches_bottom_edge
+                )
+                if not is_tiny_corner:
+                    filtered_bg[lbl_bg == cid] = 255
+            bg_vivid = filtered_bg
             if int(np.count_nonzero(bg_vivid)) / total_safe <= 0.28:
                 gold_raw = cv2.bitwise_or(gold_raw, bg_vivid)
 
@@ -1076,18 +1089,271 @@ def _split_cyber_translucent(
     )
 
 
+def _build_industrial_corner_frame_gold(
+    art: PreparedArtwork,
+    safe_mask: np.ndarray,
+) -> np.ndarray:
+    """Synthesize a crisp industrial corner-bracket ENIG gold frame (Arknights/Endfield vibe)."""
+    h, w = safe_mask.shape
+    frame = np.zeros((h, w), dtype=np.uint8)
+    ys, xs = np.where(safe_mask > 0)
+    if len(xs) < 20 or len(ys) < 20:
+        return frame
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    bw, bh = x1 - x0, y1 - y0
+    arm = max(12, int(round(min(bw, bh) * 0.14)))
+    thick = max(4, int(round(0.85 * art.ppmm)))
+    inset = max(3, int(round(0.65 * art.ppmm)))
+
+    # 4 precision L-shaped corner brackets
+    corners = [
+        ((x0 + inset, y0 + inset), (1, 1)),
+        ((x1 - inset, y0 + inset), (-1, 1)),
+        ((x0 + inset, y1 - inset), (1, -1)),
+        ((x1 - inset, y1 - inset), (-1, -1)),
+    ]
+    for (cx, cy), (dx, dy) in corners:
+        hx0, hx1 = sorted((cx, cx + dx * arm))
+        hy0, hy1 = sorted((cy, cy + dy * thick))
+        cv2.rectangle(frame, (hx0, hy0), (hx1, hy1), 255, thickness=-1)
+        vx0, vx1 = sorted((cx, cx + dx * thick))
+        vy0, vy1 = sorted((cy, cy + dy * arm))
+        cv2.rectangle(frame, (vx0, vy0), (vx1, vy1), 255, thickness=-1)
+
+    # 2 subtle side calibration ticks at vertical midpoint
+    mid_y = (y0 + y1) // 2
+    tick_len = max(6, int(round(2.4 * art.ppmm)))
+    tick_h = max(3, int(round(0.55 * art.ppmm)))
+    cv2.rectangle(
+        frame,
+        (x0 + inset, mid_y - tick_h // 2),
+        (x0 + inset + tick_len, mid_y + tick_h // 2),
+        255,
+        -1,
+    )
+    cv2.rectangle(
+        frame,
+        (x1 - inset - tick_len, mid_y - tick_h // 2),
+        (x1 - inset, mid_y + tick_h // 2),
+        255,
+        -1,
+    )
+    return cv2.bitwise_and(frame, safe_mask)
+
+
+def _extract_hero_chroma_gold(
+    rgb: np.ndarray,
+    black_mask: np.ndarray,
+    safe_mask: np.ndarray,
+    *,
+    min_feature_mm: float,
+    ppmm: float,
+) -> np.ndarray:
+    """Map the image's highest-chroma non-skin focal accent color cleanly to ENIG gold."""
+    total_safe = max(1, int(np.count_nonzero(safe_mask)))
+    smooth = cv2.bilateralFilter(rgb, d=7, sigmaColor=30, sigmaSpace=20)
+    hsv = cv2.cvtColor(smooth, cv2.COLOR_RGB2HSV)
+    lab = cv2.cvtColor(smooth, cv2.COLOR_RGB2LAB).astype(np.float32)
+
+    hue = hsv[:, :, 0].astype(np.float32)
+    sat = hsv[:, :, 1].astype(np.float32) / 255.0
+    val = hsv[:, :, 2].astype(np.float32) / 255.0
+    l_ch = lab[:, :, 0]
+    chroma = np.hypot(lab[:, :, 1] - 128.0, lab[:, :, 2] - 128.0)
+
+    # Strict skin-tone guard (never plate anime faces/skin in mirror gold!)
+    is_skin = (
+        ((hue <= 19.0) | (hue >= 173.0))
+        & (sat >= 0.08)
+        & (sat <= 0.44)
+        & (l_ch >= 152.0)
+        & (val >= 0.62)
+    )
+    eligible = (
+        (safe_mask > 0)
+        & (black_mask == 0)
+        & ~is_skin
+        & (val >= 0.36)
+        & (sat >= 0.36)
+        & (chroma >= 28.0)
+    )
+    if int(np.count_nonzero(eligible)) < 80:
+        return np.zeros_like(safe_mask)
+
+    # Find dominant focal accent hue peak via weighted hue histogram (top saturation wins!)
+    h_vals = hue[eligible].astype(np.int32)
+    weights = (sat[eligible] ** 2) * np.clip(chroma[eligible] / 40.0, 0.5, 3.0)
+    hist, _ = np.histogram(h_vals, bins=36, range=(0, 180), weights=weights)
+    peak_bin = int(np.argmax(hist))
+    peak_hue = peak_bin * 5.0 + 2.5
+
+    # Circular hue distance in OpenCV [0, 180)
+    dh = np.abs(hue - peak_hue)
+    dh = np.minimum(dh, 180.0 - dh)
+    cand = (eligible & (dh <= 18.0) & (sat >= 0.40)).astype(np.uint8) * 255
+
+    # If overly wide (>22% of board), tighten to the brightest focal highlights
+    if int(np.count_nonzero(cand)) / total_safe > 0.22:
+        sat_thresh = float(np.percentile(sat[cand > 0], 55))
+        cand = (eligible & (dh <= 14.0) & (sat >= max(0.48, sat_thresh))).astype(np.uint8) * 255
+
+    k_c = max(3, int(round(0.16 * ppmm)) | 1)
+    cand = cv2.morphologyEx(
+        cand, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_c, k_c))
+    )
+    cand = cv2.bitwise_and(cand, cv2.bitwise_and(safe_mask, cv2.bitwise_not(black_mask)))
+    min_area = max(12, int(round((min_feature_mm * ppmm) ** 2 * 0.65)))
+    clean, _ = _remove_small_components(cand, min_area)
+    return clean
+
+
+def _extract_eyedropper_gold(
+    rgb: np.ndarray,
+    black_mask: np.ndarray,
+    safe_mask: np.ndarray,
+    target_rgb: tuple[int, int, int],
+    *,
+    tolerance: float,
+    min_feature_mm: float,
+    ppmm: float,
+) -> np.ndarray:
+    """Select pixels perceptually close to user-picked (R, G, B) in CIE Lab space."""
+    smooth = cv2.bilateralFilter(rgb, d=7, sigmaColor=24, sigmaSpace=16)
+    lab = cv2.cvtColor(smooth, cv2.COLOR_RGB2LAB).astype(np.float32)
+    swatch = np.array([[list(target_rgb)]], dtype=np.uint8)
+    t_lab = cv2.cvtColor(swatch, cv2.COLOR_RGB2LAB).astype(np.float32)[0, 0]
+
+    # Weight chroma (a*, b*) higher than lightness so shaded parts of the picked item match cleanly
+    dl = (lab[:, :, 0] - t_lab[0]) * 0.65
+    da = (lab[:, :, 1] - t_lab[1]) * 1.25
+    db = (lab[:, :, 2] - t_lab[2]) * 1.25
+    dist = np.sqrt(dl * dl + da * da + db * db)
+
+    raw = ((dist <= tolerance) & (safe_mask > 0) & (black_mask == 0)).astype(np.uint8) * 255
+    k_c = max(3, int(round(0.16 * ppmm)) | 1)
+    raw = cv2.morphologyEx(
+        raw, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_c, k_c))
+    )
+    raw = cv2.bitwise_and(raw, cv2.bitwise_and(safe_mask, cv2.bitwise_not(black_mask)))
+    min_area = max(10, int(round((min_feature_mm * ppmm) ** 2 * 0.50)))
+    clean, _ = _remove_small_components(raw, min_area)
+    return clean
+
+
+def _apply_gold_strategy_and_overrides(
+    art: PreparedArtwork,
+    masks: CraftMasks,
+    safe_mask: np.ndarray,
+    *,
+    min_feature_mm: float,
+    gold_strategy: GoldStrategy,
+    gold_target_rgb: tuple[int, int, int] | None,
+    gold_tolerance: float,
+    gold_add_mask: np.ndarray | None,
+    gold_erase_mask: np.ndarray | None,
+) -> CraftMasks:
+    """Apply user-selected gold placement strategy, eyedropper target, and 2D brush/eraser masks."""
+    total_safe = max(1, int(np.count_nonzero(safe_mask)))
+    h, w = safe_mask.shape
+    black_mask = cv2.bitwise_and(
+        safe_mask, cv2.bitwise_not(cv2.bitwise_or(masks.solder_mask_open, masks.silkscreen_mask))
+    )
+
+    if gold_target_rgb is not None:
+        gold = _extract_eyedropper_gold(
+            art.rgb,
+            black_mask,
+            safe_mask,
+            gold_target_rgb,
+            tolerance=gold_tolerance,
+            min_feature_mm=min_feature_mm,
+            ppmm=art.ppmm,
+        )
+    elif gold_strategy == GoldStrategy.NONE:
+        gold = np.zeros_like(safe_mask)
+    elif gold_strategy == GoldStrategy.FRAME_ONLY:
+        gold = _build_industrial_corner_frame_gold(art, safe_mask)
+    elif gold_strategy == GoldStrategy.HERO_CHROMA:
+        gold = _extract_hero_chroma_gold(
+            art.rgb, black_mask, safe_mask, min_feature_mm=min_feature_mm, ppmm=art.ppmm
+        )
+    else:
+        gold = masks.solder_mask_open.copy()
+
+    # Apply interactive 2D brush additions (ink-aware so gold respects crisp black outlines)
+    if gold_add_mask is not None and np.any(gold_add_mask > 0):
+        add_r = cv2.resize(gold_add_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        add_bin = ((add_r > 127) & (safe_mask > 0)).astype(np.uint8) * 255
+        add_ink_aware = cv2.bitwise_and(add_bin, cv2.bitwise_not(black_mask))
+        # If user intentionally brushed over a solid black area, allow direct gold fill there too
+        if int(np.count_nonzero(add_ink_aware)) < int(np.count_nonzero(add_bin)) * 0.25:
+            gold = cv2.bitwise_or(gold, add_bin)
+            black_mask = cv2.bitwise_and(black_mask, cv2.bitwise_not(add_bin))
+        else:
+            gold = cv2.bitwise_or(gold, add_ink_aware)
+
+    # Apply interactive 2D eraser subtractions
+    if gold_erase_mask is not None and np.any(gold_erase_mask > 0):
+        er_r = cv2.resize(gold_erase_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        er_bin = (er_r > 127).astype(np.uint8) * 255
+        gold = cv2.bitwise_and(gold, cv2.bitwise_not(er_bin))
+
+    # Keep industrial frame clean if FRAME_ONLY was chosen (carve black under frame)
+    if gold_strategy == GoldStrategy.FRAME_ONLY:
+        black_mask = cv2.bitwise_and(black_mask, cv2.bitwise_not(gold))
+
+    gold = cv2.bitwise_and(gold, safe_mask)
+    silk = cv2.bitwise_and(safe_mask, cv2.bitwise_not(cv2.bitwise_or(black_mask, gold)))
+    min_dust = max(4, int(round((min_feature_mm * art.ppmm) ** 2 * 0.25)))
+    silk, _ = _remove_small_components(silk, min_dust)
+
+    masks.solder_mask_open = gold
+    masks.silkscreen_mask = silk
+    masks.dfm_stats.gold_ratio = round(float(np.count_nonzero(gold)) / total_safe, 4)
+    masks.dfm_stats.white_ratio = round(float(np.count_nonzero(silk)) / total_safe, 4)
+    masks.dfm_stats.black_ratio = round(
+        max(0.0, 1.0 - masks.dfm_stats.gold_ratio - masks.dfm_stats.white_ratio), 4
+    )
+    return masks
+
+
 def split_craft_layers(
     art: PreparedArtwork,
     preset_id: CraftPresetId,
     *,
     min_feature_mm: float = 0.18,
+    gold_strategy: GoldStrategy = GoldStrategy.AUTO_GOLD,
+    gold_target_rgb: tuple[int, int, int] | None = None,
+    gold_tolerance: float = 28.0,
+    gold_add_mask: np.ndarray | None = None,
+    gold_erase_mask: np.ndarray | None = None,
 ) -> CraftMasks:
     """Dispatch artwork to the selected v6 physical-DFM PCB layer-splitting engine."""
     safe_mask = _rasterize_polygon(
         art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
     )
     if preset_id == CraftPresetId.BLACK_GOLD_ENIG:
-        return _split_black_gold_enig(art, safe_mask, min_feature_mm)
+        base = _split_black_gold_enig(art, safe_mask, min_feature_mm)
+        has_custom = (
+            gold_strategy != GoldStrategy.AUTO_GOLD
+            or gold_target_rgb is not None
+            or gold_add_mask is not None
+            or gold_erase_mask is not None
+        )
+        if has_custom:
+            return _apply_gold_strategy_and_overrides(
+                art,
+                base,
+                safe_mask,
+                min_feature_mm=min_feature_mm,
+                gold_strategy=gold_strategy,
+                gold_target_rgb=gold_target_rgb,
+                gold_tolerance=gold_tolerance,
+                gold_add_mask=gold_add_mask,
+                gold_erase_mask=gold_erase_mask,
+            )
+        return base
     if preset_id == CraftPresetId.HALFTONE_RETRO:
         return _split_halftone_retro(art, safe_mask, min_feature_mm)
     if preset_id == CraftPresetId.WHITE_COLOR_SILK:

@@ -1,11 +1,20 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { RefreshCw, AlertTriangle, ChevronDown, ArrowLeftRight, Sparkles } from 'lucide-react';
-import type { BoardShape, ComplexityReport, CraftPresetId } from '../types';
+import { RefreshCw, AlertTriangle, ChevronDown, ArrowLeftRight, Sparkles, Pipette, X } from 'lucide-react';
+import type { BoardShape, ComplexityReport, CraftPresetId, GoldStrategy } from '../types';
 
 interface PrepressInspectorProps {
   presetId: CraftPresetId;
   onSelectPreset: (p: CraftPresetId) => void;
+  goldStrategy: GoldStrategy;
+  onSelectGoldStrategy: (g: GoldStrategy) => void;
+  goldTargetRgb: [number, number, number] | null;
+  goldTolerance: number;
+  onChangeGoldTolerance: (v: number) => void;
+  onClearGoldTarget: () => void;
+  hasManualGoldEdits: boolean;
+  onClearManualGoldEdits: () => void;
+  onJumpTo2dGoldTools: () => void;
   widthMm: number;
   heightMm: number;
   thicknessMm: number;
@@ -44,11 +53,27 @@ const CRAFTS: { id: CraftPresetId; label: string; dot: string }[] = [
   { id: 'halftone_retro', label: '沉金半调', dot: 'bg-[#A1A1AA]' },
 ];
 
+const GOLD_STRATEGIES: { id: GoldStrategy; label: string }[] = [
+  { id: 'auto_gold', label: '经典金饰' },
+  { id: 'hero_chroma', label: '焦点色转金' },
+  { id: 'frame_only', label: '纯黑白+金框' },
+  { id: 'none', label: '纯黑白无金' },
+];
+
 const THICKNESS_OPTIONS = [0.8, 1.0, 1.2, 1.6];
 
 export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
   presetId,
   onSelectPreset,
+  goldStrategy,
+  onSelectGoldStrategy,
+  goldTargetRgb,
+  goldTolerance,
+  onChangeGoldTolerance,
+  onClearGoldTarget,
+  hasManualGoldEdits,
+  onClearManualGoldEdits,
+  onJumpTo2dGoldTools,
   widthMm,
   heightMm,
   thicknessMm,
@@ -157,6 +182,95 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
               );
             })}
           </div>
+
+          {/* 1B. ENIG Gold Placement Strategy (only visible in black_gold_enig!) */}
+          {presetId === 'black_gold_enig' && (
+            <div className="mt-4 space-y-2.5 border-t border-[#26262B] pt-4">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium text-[#8E8E98]">沉金裁定策略</span>
+                <button
+                  type="button"
+                  onClick={onJumpTo2dGoldTools}
+                  className="flex cursor-pointer items-center gap-1 text-[12px] text-[#A1A1AA] hover:text-[#F2F2F5]"
+                >
+                  <Pipette className="h-3 w-3" />
+                  <span>2D 指哪镀哪 →</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {GOLD_STRATEGIES.map((g) => {
+                  const active = !goldTargetRgb && goldStrategy === g.id;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => onSelectGoldStrategy(g.id)}
+                      className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-[12px] transition-colors ${
+                        active
+                          ? 'border-[#52525E] bg-[#26262D] font-medium text-[#F2F2F5]'
+                          : 'border-[#2A2A32] bg-[#141417] text-[#A1A1AA] hover:border-[#3E3E48] hover:text-[#F2F2F5]'
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {goldTargetRgb && (
+                <div className="rounded-lg border border-[#34343D] bg-[#141417] p-2.5">
+                  <div className="flex items-center justify-between text-[12px]">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="h-3.5 w-3.5 rounded-sm border border-white/20"
+                        style={{
+                          backgroundColor: `rgb(${goldTargetRgb[0]}, ${goldTargetRgb[1]}, ${goldTargetRgb[2]})`,
+                        }}
+                      />
+                      <span className="text-[#D4D4DC]">吸管选色转金</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onClearGoldTarget}
+                      title="清除吸管选色"
+                      className="cursor-pointer rounded p-0.5 text-[#8E8E98] hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <span className="text-[12px] text-[#8E8E98]">容差</span>
+                    <input
+                      type="range"
+                      min={10}
+                      max={65}
+                      step={1}
+                      value={goldTolerance}
+                      onChange={(e) => onChangeGoldTolerance(Number(e.target.value))}
+                      className="studio-range flex-1"
+                    />
+                    <span className="w-6 text-right font-mono text-[12px] tabular-nums text-[#D4D4DC]">
+                      {goldTolerance}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {hasManualGoldEdits && (
+                <div className="flex items-center justify-between rounded-md bg-[#141417] px-2.5 py-1.5 text-[12px] text-[#A1A1AA]">
+                  <span>已应用 2D 手绘沉金修正</span>
+                  <button
+                    type="button"
+                    onClick={onClearManualGoldEdits}
+                    className="cursor-pointer text-[#F2F2F5] underline underline-offset-2"
+                  >
+                    清空
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 2. Dimensions */}
