@@ -382,6 +382,15 @@ export default function App() {
       setFrontLabel(cleanName);
       if (data.complexity) setFrontComplexity(data.complexity as ComplexityReport);
 
+      // Clear built-in demo back image when user uploads a fresh custom front image
+      // so a vertical custom card isn't paired with an unrelated horizontal demo back.
+      const nextBack =
+        backPath && backPath.startsWith('assets/demos/') ? null : backPath;
+      if (nextBack !== backPath) {
+        setBackPath(null);
+        setBackFileLabel(null);
+      }
+
       // Auto-adapt portrait / landscape / square aspect ratio inside 100x100mm coupon box!
       const [sugW, sugH]: [number, number] = data.suggested_board_mm || [widthMm, heightMm];
       setWidthMm(sugW);
@@ -396,7 +405,7 @@ export default function App() {
       if (data.complexity?.recommend_ai_stylize && presetId === 'black_gold_enig') {
         toast.warning('检测到繁碎彩图：建议改用「白油彩印」或先经「AI 三色版画重绘」');
       }
-      await runLivePreview(data.path, backPath, cleanName, { w: sugW, h: sugH });
+      await runLivePreview(data.path, nextBack, cleanName, { w: sugW, h: sugH });
     } else {
       setBackPath(data.path);
       setBackFileLabel(file.name);

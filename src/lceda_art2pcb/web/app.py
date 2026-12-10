@@ -112,6 +112,13 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def no_cache_html_shell(request, call_next):
+        response = await call_next(request)
+        if request.url.path in ("/", "/index.html"):
+            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        return response
+
     WEB_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/sessions", StaticFiles(directory=str(WEB_SESSIONS_DIR)), name="sessions")
     if WEB_DEMOS_DIR.exists():

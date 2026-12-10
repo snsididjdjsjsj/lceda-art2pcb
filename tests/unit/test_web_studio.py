@@ -61,6 +61,28 @@ def test_render_studio_layers_exports_full_pbr_maps_and_dfm_heatmap(tmp_path: Pa
     ):
         assert key in out and out[key].exists() and out[key].stat().st_size > 100
 
+    # Regression: back_source must remain right-reading (aligned with un-mirrored back_cutout)
+    import numpy as np
+
+    geom_dual = vectorize_artwork(
+        art, masks, back_art=art, back_masks=masks, mirror_back_once=True
+    )
+    out_dual = render_studio_layers(
+        geom_dual,
+        CraftPresetId.BLACK_GOLD_ENIG,
+        tmp_path / "pbr_dual",
+        ppmm=12.0,
+        front_source_rgb=art.rgb,
+        back_source_rgb=art.rgb,
+        min_feature_mm=0.18,
+    )
+    src_back = np.asarray(Image.open(out_dual["back_source"]).convert("L"))
+    cut_back = np.asarray(Image.open(out_dual["back_cutout"]).convert("L"))
+    # Dark rectangle is on the LEFT half of `sample.png`, so left half must be darker than right!
+    mid = src_back.shape[1] // 2
+    assert float(src_back[:, :mid].mean()) < float(src_back[:, mid:].mean())
+    assert float(cut_back[:, :mid].mean()) < float(cut_back[:, mid:].mean())
+
 
 def test_web_studio_api_endpoints_and_live_preview(tmp_path: Path) -> None:
     app = create_app()

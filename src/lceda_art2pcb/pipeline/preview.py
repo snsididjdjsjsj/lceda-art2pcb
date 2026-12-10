@@ -420,14 +420,15 @@ def _render_side_layers_rgba(
     dfm_rgb = np.zeros((height_px, width_px, 3), dtype=np.uint8)
     dfm_rgb[dfm_risk > 0] = np.array([248, 86, 86], dtype=np.uint8)
 
-    # Aligned source image for 2D CAD split-screen wipe compare
+    # Aligned source image for 2D CAD split-screen wipe compare.
+    # Note: source_rgb is already in physical right-reading orientation (never mirrored),
+    # whereas vector back_silk/back_solder were mirrored once for fabrication and un-mirrored
+    # above; therefore source_rgb MUST NOT be flipped again here.
     aligned_src_rgb: np.ndarray | None = None
     if source_rgb is not None:
         aligned_src_rgb = cv2.resize(
             source_rgb, (width_px, height_px), interpolation=cv2.INTER_LANCZOS4
         )
-        if unmirror_x:
-            aligned_src_rgb = np.ascontiguousarray(aligned_src_rgb[:, ::-1, :])
 
     # Crop tightly to board bbox
     ys, xs = np.where(board_mask > 0)
