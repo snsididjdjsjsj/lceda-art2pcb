@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels';
 import { motion, AnimatePresence } from 'motion/react';
 import { toast } from 'sonner';
@@ -86,6 +86,24 @@ export default function App() {
   const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [isRendering, setIsRendering] = useState(false);
+
+  // Instant 0ms craft-switch cache & race-condition AbortController guard
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewReqIdRef = useRef(0);
+  const previewCacheRef = useRef<
+    Map<
+      string,
+      {
+        layers: LayerUrls;
+        summary: GeometrySummary;
+        auditScore: number;
+        hasBack: boolean;
+        widthMm: number;
+        heightMm: number;
+        complexity?: ComplexityReport;
+      }
+    >
+  >(new Map());
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [building, setBuilding] = useState(false);
@@ -280,50 +298,109 @@ export default function App() {
       overrideFront?: string,
       overrideBack?: string | null,
       customLabel?: string,
-      overrideSize?: { w: number; h: number; preset?: CraftPresetId }
+      overrides?: {
+        w?: number;
+        h?: number;
+        preset?: CraftPresetId;
+        shape?: BoardShape;
+        thickness?: number;
+      }
     ) => {
+      const effFront = overrideFront ?? frontPath;
+      const effBack = overrideBack !== undefined ? overrideBack : backPath;
+      const effW = overrides?.w ?? widthMm;
+      const effH = overrides?.h ?? heightMm;
+      const effPreset = overrides?.preset ?? presetId;
+      const effShape = overrides?.shape ?? shape;
+      const effThick = overrides?.thickness ?? thicknessMm;
+
+      const cacheKey = JSON.stringify([
+        effFront,
+        effBack,
+        effPreset,
+        effW,
+        effH,
+        effShape,
+        cornerRadiusMm,
+        minFeatureMm,
+        addHole,
+        holeDia,
+      ]);
+
+      // 0ms instant hit when toggling back to an already-computed craft!
+      const cached = previewCacheRef.current.get(cacheKey);
+      if (cached) {
+        previewAbortRef.current?.abort();
+        setLayers(cached.layers);
+        setSummary(cached.summary);
+        setAuditScore(cached.auditScore);
+        setHasBack(cached.hasBack);
+        setWidthMm(cached.widthMm);
+        setHeightMm(cached.heightMm);
+        if (cached.complexity) setFrontComplexity(cached.complexity);
+        setDirty(false);
+        setIsRendering(false);
+        return;
+      }
+
+      previewAbortRef.current?.abort();
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+      const reqId = ++previewReqIdRef.current;
+
       setIsRendering(true);
       try {
-        const effW = overrideSize ? overrideSize.w : widthMm;
-        const effH = overrideSize ? overrideSize.h : heightMm;
-        const effPreset = overrideSize?.preset ?? presetId;
         const resp = await fetch('/api/preview', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             project_name: projectName,
             preset_id: effPreset,
-            front_path: overrideFront ?? frontPath,
-            back_path: overrideBack !== undefined ? overrideBack : backPath,
+            front_path: effFront,
+            back_path: effBack,
             width_mm: effW,
             height_mm: effH,
-            thickness_mm: thicknessMm,
+            thickness_mm: effThick,
             corner_radius_mm: cornerRadiusMm,
             min_feature_mm: minFeatureMm,
-            shape,
+            shape: effShape,
             add_lanyard_hole: addHole,
             hole_diameter_mm: holeDia,
             free_coupon_mode: true,
             auto_fix: true,
           }),
         });
-        if (!resp.ok) return;
+        if (!resp.ok || reqId !== previewReqIdRef.current) return;
         const data = await resp.json();
+        if (reqId !== previewReqIdRef.current) return;
         if (data.ok) {
           const nextW = data.spec.board.width_mm;
           const nextH = data.spec.board.height_mm;
           const nextScore = data.audit?.score ?? 100;
           const nextHasBack = Boolean(data.layers.back_cutout);
+          const nextComp = data.complexity as ComplexityReport | undefined;
+
+          previewCacheRef.current.set(cacheKey, {
+            layers: data.layers,
+            summary: data.summary,
+            auditScore: nextScore,
+            hasBack: nextHasBack,
+            widthMm: nextW,
+            heightMm: nextH,
+            complexity: nextComp,
+          });
+
           setLayers(data.layers);
           setSummary(data.summary);
           setAuditScore(nextScore);
           setHasBack(nextHasBack);
           setWidthMm(nextW);
           setHeightMm(nextH);
-          if (data.complexity) setFrontComplexity(data.complexity as ComplexityReport);
+          if (nextComp) setFrontComplexity(nextComp);
           setDirty(false);
 
-          const snapLabel = customLabel || `${frontLabel} (${nextW}×${nextH})`;
+          const snapLabel = customLabel || `${frontLabel} · ${effPreset}`;
           pushSnapshot({
             id: `snap_${Date.now()}`,
             timestamp: nowTimeStr(),
@@ -331,22 +408,25 @@ export default function App() {
             presetId: effPreset,
             widthMm: nextW,
             heightMm: nextH,
-            thicknessMm,
-            shape,
+            thicknessMm: effThick,
+            shape: effShape,
             minFeatureMm,
             addHole,
             holeDia,
-            frontPath: overrideFront ?? frontPath,
-            backPath: overrideBack !== undefined ? overrideBack : backPath,
+            frontPath: effFront,
+            backPath: effBack,
             auditScore: nextScore,
             summary: data.summary,
             layers: data.layers,
             hasBack: nextHasBack,
           });
-          toast.success(`重算完成 · DFM ${nextScore.toFixed(0)} 分`);
         }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') return;
       } finally {
-        setIsRendering(false);
+        if (reqId === previewReqIdRef.current) {
+          setIsRendering(false);
+        }
       }
     },
     [
@@ -377,13 +457,14 @@ export default function App() {
     if (!resp.ok) return;
     const data = await resp.json();
     const cleanName = file.name.replace(/\.[^.]+$/, '');
+    const safeProj = cleanName.replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5]/g, '_').slice(0, 28) || 'Custom_ArtPCB';
     if (targetSide === 'front') {
+      setActiveDemoId('');
+      setProjectName(safeProj);
       setFrontPath(data.path);
       setFrontLabel(cleanName);
       if (data.complexity) setFrontComplexity(data.complexity as ComplexityReport);
 
-      // Clear built-in demo back image when user uploads a fresh custom front image
-      // so a vertical custom card isn't paired with an unrelated horizontal demo back.
       const nextBack =
         backPath && backPath.startsWith('assets/demos/') ? null : backPath;
       if (nextBack !== backPath) {
@@ -391,7 +472,6 @@ export default function App() {
         setBackFileLabel(null);
       }
 
-      // Auto-adapt portrait / landscape / square aspect ratio inside 100x100mm coupon box!
       const [sugW, sugH]: [number, number] = data.suggested_board_mm || [widthMm, heightMm];
       setWidthMm(sugW);
       setHeightMm(sugH);
@@ -721,12 +801,14 @@ export default function App() {
                 <WorkflowCanvas
                   presetId={presetId}
                   onSelectPreset={(p) => {
-                    const d = demos[p];
-                    if (d) applyDemo(d);
-                    else {
-                      setPresetId(p);
-                      setDirty(true);
-                    }
+                    const nextThick =
+                      p === 'cyber_translucent' ? 0.8 : thicknessMm === 0.8 ? 1.6 : thicknessMm;
+                    setPresetId(p);
+                    setThicknessMm(nextThick);
+                    runLivePreview(undefined, undefined, `${frontLabel} · ${p}`, {
+                      preset: p,
+                      thickness: nextThick,
+                    });
                   }}
                   widthMm={widthMm}
                   heightMm={heightMm}
@@ -774,10 +856,14 @@ export default function App() {
             <PrepressInspector
               presetId={presetId}
               onSelectPreset={(p) => {
+                const nextThick =
+                  p === 'cyber_translucent' ? 0.8 : thicknessMm === 0.8 ? 1.6 : thicknessMm;
                 setPresetId(p);
-                if (p === 'cyber_translucent') setThicknessMm(0.8);
-                else if (thicknessMm === 0.8) setThicknessMm(1.6);
-                setDirty(true);
+                setThicknessMm(nextThick);
+                runLivePreview(undefined, undefined, `${frontLabel} · ${p}`, {
+                  preset: p,
+                  thickness: nextThick,
+                });
               }}
               widthMm={widthMm}
               heightMm={heightMm}
@@ -799,7 +885,7 @@ export default function App() {
               }}
               onChangeThickness={(v) => {
                 setThicknessMm(v);
-                setDirty(true);
+                setDirty(false);
               }}
               onChangeRadius={(v) => {
                 setCornerRadiusMm(v);
@@ -811,7 +897,7 @@ export default function App() {
               }}
               onChangeShape={(s) => {
                 setShape(s);
-                setDirty(true);
+                runLivePreview(undefined, undefined, `${frontLabel} · ${s}`, { shape: s });
               }}
               onChangeAddHole={(v) => {
                 setAddHole(v);

@@ -984,35 +984,23 @@ def _split_white_color_silk(
     safe_mask: np.ndarray,
     min_feature_mm: float,
 ) -> CraftMasks:
-    """White solder mask + vibrant RGB color silkscreen + crisp ENIG gold accent rim."""
-    h, w = safe_mask.shape
-    rim_outer = art.safe_copper_polygon_mm
-    rim_inner = rim_outer.buffer(-0.9, quad_segs=14)
-
-    gold_rim = np.zeros_like(safe_mask)
-    if not rim_inner.is_empty:
-        rim_poly = rim_outer.difference(rim_inner)
-        gold_rim = _rasterize_polygon(rim_poly, w, h, art.ppmm)
-
+    """Pure white solder mask + edge-to-edge vibrant UV color silkscreen (HASL, zero gold rim)."""
     color_rgb = np.full_like(art.rgb, 255)
-    inner_mask = (
-        _rasterize_polygon(rim_inner, w, h, art.ppmm) if not rim_inner.is_empty else safe_mask
-    )
-    color_rgb[inner_mask > 0] = art.rgb[inner_mask > 0]
+    color_rgb[art.board_mask > 0] = art.rgb[art.board_mask > 0]
     total_safe = max(1, int(np.count_nonzero(safe_mask)))
 
     return CraftMasks(
         preset_id=CraftPresetId.WHITE_COLOR_SILK,
         copper_mask=safe_mask.copy(),
-        solder_mask_open=gold_rim,
+        solder_mask_open=np.zeros_like(safe_mask),
         silkscreen_mask=np.zeros_like(safe_mask),
         color_silk_rgb=color_rgb,
         dfm_stats=DfmCleanupStats(
             min_feature_mm=min_feature_mm,
             detected_input_style="color_silkscreen",
             lineart_backend="direct:color_rgb",
-            gold_ratio=round(float(np.count_nonzero(gold_rim)) / total_safe, 4),
-            white_ratio=round(float(np.count_nonzero(inner_mask)) / total_safe, 4),
+            gold_ratio=0.0,
+            white_ratio=round(float(np.count_nonzero(art.board_mask)) / total_safe, 4),
         ),
     )
 

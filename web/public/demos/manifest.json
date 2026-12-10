@@ -71,12 +71,12 @@
       "outline_vertices": 231,
       "has_lanyard_hole": true,
       "front_copper_polys": 1,
-      "front_solder_open_polys": 1,
+      "front_solder_open_polys": 0,
       "front_silk_polys": 0,
       "back_copper_polys": 1,
       "back_solder_open_polys": 0,
       "back_silk_polys": 0,
-      "total_vertices": 1985,
+      "total_vertices": 819,
       "mirrored_back_once": true
     },
     "layers": {

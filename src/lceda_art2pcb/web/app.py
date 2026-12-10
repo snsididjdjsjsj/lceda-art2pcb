@@ -289,14 +289,15 @@ def create_app() -> FastAPI:
         if not pf.passed:
             return {"ok": False, "preflight": pf.model_dump(mode="json")}
 
-        front_art = prepare_artwork(front_p, spec.board, ppmm=18.0)
+        preview_ppmm = 14.0
+        front_art = prepare_artwork(front_p, spec.board, ppmm=preview_ppmm)
         comp_f = analyze_image_complexity(front_art.rgb, front_art.board_mask, spec.preset_id)
         masks_f = split_craft_layers(front_art, spec.preset_id, min_feature_mm=spec.min_feature_mm)
 
         back_art = None
         masks_b = None
         if back_p is not None:
-            back_art = prepare_artwork(back_p, spec.board, ppmm=18.0)
+            back_art = prepare_artwork(back_p, spec.board, ppmm=preview_ppmm)
             masks_b = split_craft_layers(
                 back_art, spec.preset_id, min_feature_mm=spec.min_feature_mm
             )
@@ -311,7 +312,7 @@ def create_app() -> FastAPI:
             geom,
             spec.preset_id,
             out_dir,
-            ppmm=18.0,
+            ppmm=preview_ppmm,
             front_source_rgb=front_art.rgb,
             back_source_rgb=back_art.rgb if back_art is not None else None,
             min_feature_mm=spec.min_feature_mm,

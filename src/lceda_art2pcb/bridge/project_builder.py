@@ -332,7 +332,7 @@ def _apply_craft_appearance_to_epcb2(epcb2_path: Path, spec: DesignSpec) -> None
     is_white = spec.preset_id == CraftPresetId.WHITE_COLOR_SILK
     board_color = "white" if is_white else "black"
     silk_tech = "colorSilk" if is_white else "standardSilk"
-    spray_color = "gold"
+    spray_color = "silver" if is_white else "gold"
 
     # Total stackup overhead (2x copper 0.035mm + 2x soldermask 0.010mm ~= 0.09mm).
     target_core_mm = max(0.30, spec.board.thickness_mm - 0.09)
