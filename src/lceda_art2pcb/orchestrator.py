@@ -115,8 +115,30 @@ def run_build_pipeline(
         complexity_back = analyze_image_complexity(
             back_art.rgb, back_art.board_mask, frozen_spec.preset_id
         )
+        back_add_arr = (
+            cv2.imread(str(frozen_spec.back_gold_add_mask_path), cv2.IMREAD_GRAYSCALE)
+            if frozen_spec.back_gold_add_mask_path and frozen_spec.back_gold_add_mask_path.exists()
+            else None
+        )
+        back_erase_arr = (
+            cv2.imread(str(frozen_spec.back_gold_erase_mask_path), cv2.IMREAD_GRAYSCALE)
+            if frozen_spec.back_gold_erase_mask_path
+            and frozen_spec.back_gold_erase_mask_path.exists()
+            else None
+        )
         back_masks = split_craft_layers(
-            back_art, frozen_spec.preset_id, min_feature_mm=frozen_spec.min_feature_mm
+            back_art,
+            frozen_spec.preset_id,
+            min_feature_mm=frozen_spec.min_feature_mm,
+            gold_strategy=frozen_spec.back_gold_strategy,
+            gold_target_rgb=frozen_spec.back_gold_target_rgb,
+            gold_tolerance=frozen_spec.back_gold_tolerance,
+            gold_add_mask=back_add_arr,
+            gold_erase_mask=back_erase_arr,
+            palette_k=frozen_spec.back_palette_k,
+            palette_map=frozen_spec.back_palette_map,
+            tone_thresholds=frozen_spec.back_tone_thresholds,
+            preserve_lineart=frozen_spec.back_preserve_lineart,
         )
 
     geom = vectorize_artwork(

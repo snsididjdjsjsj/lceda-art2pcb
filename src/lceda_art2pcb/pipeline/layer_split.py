@@ -718,81 +718,48 @@ def _extract_semantic_gold_accents(
     min_feature_mm: float,
     ppmm: float,
 ) -> tuple[np.ndarray, int]:
-    """Place ENIG gold on luminous background typography + centerpiece dark-field titles."""
+    """Restrained luxury ENIG gold: dark-field typography + anime eyes + small warm metallic trim.
+
+    NEVER floods background corners, pink hair, clothing, or large midtone slabs with gold.
+    """
+    from lceda_art2pcb.pipeline.semantic_gold import extract_anime_eye_gold_mask
+
     total_safe = max(1, int(np.count_nonzero(safe_mask)))
-    smooth = cv2.bilateralFilter(rgb, d=5, sigmaColor=28, sigmaSpace=18)
+    smooth = cv2.bilateralFilter(rgb, d=5, sigmaColor=24, sigmaSpace=16)
     hsv = cv2.cvtColor(smooth, cv2.COLOR_RGB2HSV)
     lab = cv2.cvtColor(smooth, cv2.COLOR_RGB2LAB).astype(np.float32)
 
     l_chan = lab[:, :, 0]
     sat = hsv[:, :, 1].astype(np.float32) / 255.0
     val = hsv[:, :, 2].astype(np.float32) / 255.0
-    chroma = np.hypot(lab[:, :, 1] - 128.0, lab[:, :, 2] - 128.0)
-
-    subj_guard = cv2.dilate(
-        subject_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    )
-    bg_mask = cv2.bitwise_and(safe_mask, cv2.bitwise_not(subj_guard))
-    has_meaningful_split = 0.08 < (float(np.count_nonzero(subject_mask)) / total_safe) < 0.94
-
-    gold_raw = dark_field_gold.copy()
-
-    if has_meaningful_split:
-        bg_vivid = (
-            (bg_mask > 0)
-            & (deep_dark == 0)
-            & (l_chan >= 122.0)
-            & (val >= 0.58)
-            & (sat >= 0.34)
-            & (chroma >= 28.0)
-        ).astype(np.uint8) * 255
-        if int(np.count_nonzero(bg_vivid)) / total_safe >= 0.008:
-            k_c = max(3, int(round(0.14 * ppmm)) | 1)
-            bg_vivid = cv2.morphologyEx(
-                bg_vivid, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_c, k_c))
-            )
-            bg_vivid = cv2.bitwise_and(bg_vivid, bg_mask)
-            # Reject isolated border-touching background gaps (e.g. leg-to-edge pockets)
-            bh_img, bw_img = bg_vivid.shape
-            n_bg, lbl_bg, st_bg, _ = cv2.connectedComponentsWithStats(bg_vivid, connectivity=8)
-            filtered_bg = np.zeros_like(bg_vivid)
-            for cid in range(1, n_bg):
-                x, y, cw, ch, area = st_bg[cid]
-                touches_bottom_edge = (y + ch) >= bh_img - 4
-                is_tiny_corner = area < int(total_safe * 0.06) and (
-                    x <= 3 or (x + cw) >= bw_img - 3 or touches_bottom_edge
-                )
-                if not is_tiny_corner:
-                    filtered_bg[lbl_bg == cid] = 255
-            bg_vivid = filtered_bg
-            if int(np.count_nonzero(bg_vivid)) / total_safe <= 0.28:
-                gold_raw = cv2.bitwise_or(gold_raw, bg_vivid)
-
     hue = hsv[:, :, 0]
+
+    # 1) Keep crisp typography/emblems enclosed inside solid dark backdrops (cap <= 14%)
+    gold_raw = (
+        dark_field_gold.copy()
+        if int(np.count_nonzero(dark_field_gold)) / total_safe <= 0.14
+        else np.zeros_like(safe_mask)
+    )
+
+    # 2) Anime character iris/pupil gold highlight (classic restrained anime ENIG PCB look!)
+    eye_gold = extract_anime_eye_gold_mask(rgb, black_mask, safe_mask, ppmm=ppmm)
+    if 0 < int(np.count_nonzero(eye_gold)) / total_safe <= 0.045:
+        gold_raw = cv2.bitwise_or(gold_raw, eye_gold)
+
+    # 3) Tiny genuine warm metallic gold/amber ornaments (strictly <= 3% of board!)
     warm_gold_ornaments = (
         (subject_mask > 0)
         & (black_mask == 0)
         & (hue >= 15)
-        & (hue <= 32)
-        & (sat >= 0.56)
-        & (val >= 0.58)
-        & (l_chan >= 135.0)
+        & (hue <= 30)
+        & (sat >= 0.58)
+        & (val >= 0.60)
+        & (l_chan >= 140.0)
     ).astype(np.uint8) * 255
     min_orn_area = max(16, int(round((0.35 * ppmm) ** 2)))
     warm_gold_ornaments, _ = _remove_small_components(warm_gold_ornaments, min_orn_area)
-    if int(np.count_nonzero(warm_gold_ornaments)) / total_safe <= 0.035:
+    if int(np.count_nonzero(warm_gold_ornaments)) / total_safe <= 0.030:
         gold_raw = cv2.bitwise_or(gold_raw, warm_gold_ornaments)
-
-    if int(np.count_nonzero(gold_raw)) / total_safe < 0.004:
-        valid = (safe_mask > 0) & (black_mask == 0) & (l_chan >= 118.0) & (val >= 0.55)
-        vivid_focal = (valid & (sat >= 0.54) & (chroma >= 46.0)).astype(np.uint8) * 255
-        k_c = max(3, int(round(0.14 * ppmm)) | 1)
-        vivid_focal = cv2.morphologyEx(
-            vivid_focal, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_c, k_c))
-        )
-        ratio = int(np.count_nonzero(vivid_focal)) / total_safe
-        if 0.005 <= ratio <= 0.24:
-            gold_raw = cv2.bitwise_or(gold_raw, vivid_focal)
 
     gold_raw = cv2.bitwise_and(gold_raw, cv2.bitwise_and(safe_mask, cv2.bitwise_not(black_mask)))
     min_gold_area = max(6, int(round((min_feature_mm * ppmm) ** 2 * 0.40)))
@@ -1331,6 +1298,18 @@ def _apply_gold_strategy_and_overrides(
         )
     elif gold_strategy == GoldStrategy.NONE:
         gold = np.zeros_like(safe_mask)
+    elif gold_strategy == GoldStrategy.EYES_ONLY:
+        from lceda_art2pcb.pipeline.semantic_gold import extract_anime_eye_gold_mask
+
+        gold = extract_anime_eye_gold_mask(art.rgb, black_mask, safe_mask, ppmm=art.ppmm)
+    elif gold_strategy == GoldStrategy.TEXT_AND_FRAME:
+        frame = _build_industrial_corner_frame_gold(art, safe_mask)
+        # Keep dark-field typography + industrial corner brackets (zero gold on character)
+        from lceda_art2pcb.pipeline.semantic_gold import extract_anime_eye_gold_mask
+
+        eyes = extract_anime_eye_gold_mask(art.rgb, black_mask, safe_mask, ppmm=art.ppmm)
+        typo_only = cv2.bitwise_and(masks.solder_mask_open, cv2.bitwise_not(eyes))
+        gold = cv2.bitwise_or(typo_only, frame)
     elif gold_strategy == GoldStrategy.FRAME_ONLY:
         gold = _build_industrial_corner_frame_gold(art, safe_mask)
     elif gold_strategy == GoldStrategy.HERO_CHROMA:
@@ -1360,10 +1339,11 @@ def _apply_gold_strategy_and_overrides(
         er_bin = (er_r > 127).astype(np.uint8) * 255
         gold = cv2.bitwise_and(gold, cv2.bitwise_not(er_bin))
 
-    # Keep industrial frame clean if FRAME_ONLY was chosen (carve black under frame)
-    if gold_strategy == GoldStrategy.FRAME_ONLY:
-        black_mask = cv2.bitwise_and(black_mask, cv2.bitwise_not(gold))
-        masks.copper_mask = cv2.bitwise_or(masks.copper_mask, gold)
+    # Keep industrial frame clean if FRAME_ONLY or TEXT_AND_FRAME was chosen
+    if gold_strategy in (GoldStrategy.FRAME_ONLY, GoldStrategy.TEXT_AND_FRAME):
+        frame_only = _build_industrial_corner_frame_gold(art, safe_mask)
+        black_mask = cv2.bitwise_and(black_mask, cv2.bitwise_not(frame_only))
+        masks.copper_mask = cv2.bitwise_or(masks.copper_mask, frame_only)
 
     gold = cv2.bitwise_and(gold, safe_mask)
     silk = cv2.bitwise_and(safe_mask, cv2.bitwise_not(cv2.bitwise_or(black_mask, gold)))

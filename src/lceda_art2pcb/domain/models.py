@@ -28,7 +28,9 @@ class BoardShape(StrEnum):
 class GoldStrategy(StrEnum):
     """ENIG gold & physical layer assignment strategy for black-gold PCB art."""
 
-    AUTO_GOLD = "auto_gold"  # Classic genuine gold & dark-field emblems
+    AUTO_GOLD = "auto_gold"  # Restrained luxury: dark-field typography + eyes/small gold ornaments
+    EYES_ONLY = "eyes_only"  # Pure B&W engraving + ONLY anime character pupils/irises in ENIG gold
+    TEXT_AND_FRAME = "text_and_frame"  # Typography/emblems + precision industrial gold frame
     HERO_CHROMA = "hero_chroma"  # Highest-chroma non-skin focal accent -> ENIG gold
     FRAME_ONLY = "frame_only"  # Pure B&W character + precision industrial gold corner frame
     NONE = "none"  # Pure monochrome matte-black & white silkscreen print
@@ -97,6 +99,16 @@ class DesignSpec(BaseModel):
     palette_map: list[str] | None = None
     tone_thresholds: list[int] | None = None
     preserve_lineart: bool = True
+    # Independent Back-side layer & gold controls (dual-sided PCB parity!)
+    back_gold_strategy: GoldStrategy = GoldStrategy.AUTO_GOLD
+    back_gold_target_rgb: tuple[int, int, int] | None = None
+    back_gold_tolerance: float = Field(default=28.0, ge=8.0, le=75.0)
+    back_gold_add_mask_path: Path | None = None
+    back_gold_erase_mask_path: Path | None = None
+    back_palette_k: int = Field(default=7, ge=4, le=10)
+    back_palette_map: list[str] | None = None
+    back_tone_thresholds: list[int] | None = None
+    back_preserve_lineart: bool = True
 
     @field_validator("project_name")
     @classmethod

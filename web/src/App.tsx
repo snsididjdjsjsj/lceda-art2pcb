@@ -25,6 +25,7 @@ import type {
   ComplexityReport,
   CraftPresetId,
   DemoItem,
+  EditSide,
   GeometrySummary,
   GoldStrategy,
   HistorySnapshot,
@@ -32,10 +33,26 @@ import type {
   OrderIdCorner,
   PaletteSwatch,
   PcbMaterial,
+  SideGoldConfig,
   StatusPayload,
   StylizeResponse,
   ViewportMode,
 } from './types';
+
+function createDefaultSideGold(): SideGoldConfig {
+  return {
+    goldStrategy: 'auto_gold',
+    goldTargetRgb: null,
+    goldTolerance: 28,
+    goldAddMaskB64: null,
+    goldEraseMaskB64: null,
+    paletteK: 7,
+    paletteSwatches: [],
+    paletteMap: [],
+    toneThresholds: [60, 122, 148, 178],
+    preserveLineart: true,
+  };
+}
 
 function nowTimeStr(): string {
   const d = new Date();
@@ -75,26 +92,19 @@ export default function App() {
   const [showOrderId, setShowOrderId] = useState(true);
   const [orderIdCorner, setOrderIdCorner] = useState<OrderIdCorner>('bottom_right');
 
-  // ENIG Gold placement strategy + Lab Palette + 5-Tone + 2D MobileSAM/brush state
-  const [goldStrategy, setGoldStrategy] = useState<GoldStrategy>('auto_gold');
-  const [goldTargetRgb, setGoldTargetRgb] = useState<[number, number, number] | null>(null);
-  const [goldTolerance, setGoldTolerance] = useState(28);
-  const [goldAddMaskB64, setGoldAddMaskB64] = useState<string | null>(null);
-  const [goldEraseMaskB64, setGoldEraseMaskB64] = useState<string | null>(null);
+  // Independent Front & Back ENIG Gold + Lab Palette + 5-Tone + 2D MobileSAM/brush state
+  const [activeSide, setActiveSide] = useState<EditSide>('front');
+  const [frontGold, setFrontGold] = useState<SideGoldConfig>(createDefaultSideGold);
+  const [backGold, setBackGold] = useState<SideGoldConfig>(createDefaultSideGold);
   const [goldToolRequestSeq, setGoldToolRequestSeq] = useState(0);
-  const [paletteK, setPaletteK] = useState(7);
-  const [paletteSwatches, setPaletteSwatches] = useState<PaletteSwatch[]>([]);
-  const [paletteMap, setPaletteMap] = useState<PcbMaterial[]>([]);
   const [paletteLoading, setPaletteLoading] = useState(false);
-  const [toneThresholds, setToneThresholds] = useState<[number, number, number, number]>([
-    52, 108, 152, 198,
-  ]);
-  const [preserveLineart, setPreserveLineart] = useState(true);
 
   const [frontPath, setFrontPath] = useState('assets/demos/demo_black_gold_front.jpg');
   const [backPath, setBackPath] = useState<string | null>('assets/demos/demo_black_gold_back.jpg');
   const [frontLabel, setFrontLabel] = useState('Remielle 黑金沉金双面书签');
   const [backFileLabel, setBackFileLabel] = useState<string | null>('内置背面样例');
+
+  const currentSideGold = activeSide === 'back' && backPath ? backGold : frontGold;
   const [layers, setLayers] = useState<LayerUrls>({});
   const [hasBack, setHasBack] = useState(true);
   const [auditScore, setAuditScore] = useState(100.0);
@@ -155,12 +165,9 @@ export default function App() {
       setAuditScore(demo.audit_score);
       setSummary(demo.summary);
       setFrontComplexity(null);
-      setGoldStrategy('auto_gold');
-      setGoldTargetRgb(null);
-      setGoldAddMaskB64(null);
-      setGoldEraseMaskB64(null);
-      setPaletteSwatches([]);
-      setPaletteMap([]);
+      setActiveSide('front');
+      setFrontGold(createDefaultSideGold());
+      setBackGold(createDefaultSideGold());
       setProjectName(`ArtPCB_${demo.id}`);
       setDirty(false);
 
@@ -329,15 +336,8 @@ export default function App() {
         preset?: CraftPresetId;
         shape?: BoardShape;
         thickness?: number;
-        goldStrategy?: GoldStrategy;
-        goldTargetRgb?: [number, number, number] | null;
-        goldTolerance?: number;
-        goldAddMaskB64?: string | null;
-        goldEraseMaskB64?: string | null;
-        paletteK?: number;
-        paletteMap?: PcbMaterial[] | null;
-        toneThresholds?: [number, number, number, number];
-        preserveLineart?: boolean;
+        frontGold?: SideGoldConfig;
+        backGold?: SideGoldConfig;
       }
     ) => {
       const effFront = overrideFront ?? frontPath;
@@ -347,21 +347,8 @@ export default function App() {
       const effPreset = overrides?.preset ?? presetId;
       const effShape = overrides?.shape ?? shape;
       const effThick = overrides?.thickness ?? thicknessMm;
-      const effGoldStrat = overrides?.goldStrategy ?? goldStrategy;
-      const effGoldRgb =
-        overrides && 'goldTargetRgb' in overrides ? overrides.goldTargetRgb : goldTargetRgb;
-      const effGoldTol = overrides?.goldTolerance ?? goldTolerance;
-      const effAddMask =
-        overrides && 'goldAddMaskB64' in overrides ? overrides.goldAddMaskB64 : goldAddMaskB64;
-      const effEraseMask =
-        overrides && 'goldEraseMaskB64' in overrides
-          ? overrides.goldEraseMaskB64
-          : goldEraseMaskB64;
-      const effPalK = overrides?.paletteK ?? paletteK;
-      const effPalMap =
-        overrides && 'paletteMap' in overrides ? overrides.paletteMap : paletteMap;
-      const effToneT = overrides?.toneThresholds ?? toneThresholds;
-      const effPreserveInk = overrides?.preserveLineart ?? preserveLineart;
+      const fg = overrides?.frontGold ?? frontGold;
+      const bg = overrides?.backGold ?? backGold;
 
       const cacheKey = JSON.stringify([
         effFront,
@@ -374,19 +361,30 @@ export default function App() {
         minFeatureMm,
         addHole,
         holeDia,
-        effGoldStrat,
-        effGoldRgb,
-        effGoldTol,
-        effPalK,
-        effPalMap,
-        effToneT,
-        effPreserveInk,
-        effAddMask ? effAddMask.length : 0,
-        effEraseMask ? effEraseMask.length : 0,
+        fg.goldStrategy,
+        fg.goldTargetRgb,
+        fg.goldTolerance,
+        fg.paletteK,
+        fg.paletteMap,
+        fg.toneThresholds,
+        fg.preserveLineart,
+        fg.goldAddMaskB64 ? fg.goldAddMaskB64.length : 0,
+        fg.goldEraseMaskB64 ? fg.goldEraseMaskB64.length : 0,
+        bg.goldStrategy,
+        bg.goldTargetRgb,
+        bg.goldTolerance,
+        bg.paletteK,
+        bg.paletteMap,
+        bg.toneThresholds,
+        bg.preserveLineart,
+        bg.goldAddMaskB64 ? bg.goldAddMaskB64.length : 0,
+        bg.goldEraseMaskB64 ? bg.goldEraseMaskB64.length : 0,
       ]);
 
-      // Skip cache when manual brush masks are actively edited so every stroke reflects immediately
-      const hasBrushMasks = Boolean(effAddMask || effEraseMask);
+      // Skip cache when manual SAM/brush masks are actively edited so every edit reflects immediately
+      const hasBrushMasks = Boolean(
+        fg.goldAddMaskB64 || fg.goldEraseMaskB64 || bg.goldAddMaskB64 || bg.goldEraseMaskB64
+      );
       const cached = !hasBrushMasks ? previewCacheRef.current.get(cacheKey) : undefined;
       if (cached) {
         previewAbortRef.current?.abort();
@@ -428,15 +426,24 @@ export default function App() {
             hole_diameter_mm: holeDia,
             free_coupon_mode: true,
             auto_fix: true,
-            gold_strategy: effGoldStrat,
-            gold_target_rgb: effGoldRgb,
-            gold_tolerance: effGoldTol,
-            gold_add_mask_b64: effAddMask,
-            gold_erase_mask_b64: effEraseMask,
-            palette_k: effPalK,
-            palette_map: effPalMap && effPalMap.length > 0 ? effPalMap : null,
-            tone_thresholds: effToneT,
-            preserve_lineart: effPreserveInk,
+            gold_strategy: fg.goldStrategy,
+            gold_target_rgb: fg.goldTargetRgb,
+            gold_tolerance: fg.goldTolerance,
+            gold_add_mask_b64: fg.goldAddMaskB64,
+            gold_erase_mask_b64: fg.goldEraseMaskB64,
+            palette_k: fg.paletteK,
+            palette_map: fg.paletteMap.length > 0 ? fg.paletteMap : null,
+            tone_thresholds: fg.toneThresholds,
+            preserve_lineart: fg.preserveLineart,
+            back_gold_strategy: bg.goldStrategy,
+            back_gold_target_rgb: bg.goldTargetRgb,
+            back_gold_tolerance: bg.goldTolerance,
+            back_gold_add_mask_b64: bg.goldAddMaskB64,
+            back_gold_erase_mask_b64: bg.goldEraseMaskB64,
+            back_palette_k: bg.paletteK,
+            back_palette_map: bg.paletteMap.length > 0 ? bg.paletteMap : null,
+            back_tone_thresholds: bg.toneThresholds,
+            back_preserve_lineart: bg.preserveLineart,
           }),
         });
         if (!resp.ok || reqId !== previewReqIdRef.current) return;
@@ -511,21 +518,15 @@ export default function App() {
       shape,
       addHole,
       holeDia,
-      goldStrategy,
-      goldTargetRgb,
-      goldTolerance,
-      goldAddMaskB64,
-      goldEraseMaskB64,
-      paletteK,
-      paletteMap,
-      toneThresholds,
-      preserveLineart,
+      frontGold,
+      backGold,
       pushSnapshot,
     ]
   );
 
   const loadDominantPalette = useCallback(
     async (
+      side: EditSide,
       targetPath: string,
       k: number,
       w: number,
@@ -552,25 +553,38 @@ export default function App() {
         if (data.ok) {
           const swatches = (data.swatches || []) as PaletteSwatch[];
           const defaults = (data.default_materials || []) as PcbMaterial[];
-          setPaletteSwatches(swatches);
-          setPaletteMap(defaults);
+          const base = side === 'back' ? backGold : frontGold;
+          const nextSide: SideGoldConfig = {
+            ...base,
+            goldStrategy: 'palette_map',
+            goldTargetRgb: null,
+            paletteK: k,
+            paletteSwatches: swatches,
+            paletteMap: defaults,
+          };
+          if (side === 'back') setBackGold(nextSide);
+          else setFrontGold(nextSide);
+
           if (autoPreview) {
-            void runLivePreview(targetPath, undefined, `${frontLabel} · 主色调色板`, {
-              w,
-              h,
-              shape: sh,
-              goldStrategy: 'palette_map',
-              goldTargetRgb: null,
-              paletteK: k,
-              paletteMap: defaults,
-            });
+            void runLivePreview(
+              side === 'front' ? targetPath : undefined,
+              side === 'back' ? targetPath : undefined,
+              `${frontLabel} · ${side === 'back' ? '背面' : '正面'}调色板`,
+              {
+                w,
+                h,
+                shape: sh,
+                frontGold: side === 'front' ? nextSide : frontGold,
+                backGold: side === 'back' ? nextSide : backGold,
+              }
+            );
           }
         }
       } finally {
         setPaletteLoading(false);
       }
     },
-    [cornerRadiusMm, frontLabel, runLivePreview]
+    [cornerRadiusMm, frontLabel, frontGold, backGold, runLivePreview]
   );
 
   const handleUploadFile = async (targetSide: 'front' | 'back', file: File) => {
@@ -589,11 +603,15 @@ export default function App() {
       setProjectName(safeProj);
       setFrontPath(data.path);
       setFrontLabel(cleanName);
-      setGoldTargetRgb(null);
-      setGoldAddMaskB64(null);
-      setGoldEraseMaskB64(null);
-      setPaletteSwatches([]);
-      setPaletteMap([]);
+      const resetFront: SideGoldConfig = {
+        ...frontGold,
+        goldTargetRgb: null,
+        goldAddMaskB64: null,
+        goldEraseMaskB64: null,
+        paletteSwatches: [],
+        paletteMap: [],
+      };
+      setFrontGold(resetFront);
       if (data.complexity) setFrontComplexity(data.complexity as ComplexityReport);
 
       const nextBack =
@@ -601,6 +619,8 @@ export default function App() {
       if (nextBack !== backPath) {
         setBackPath(null);
         setBackFileLabel(null);
+        setActiveSide('front');
+        setBackGold(createDefaultSideGold());
       }
 
       const [sugW, sugH]: [number, number] = data.suggested_board_mm || [widthMm, heightMm];
@@ -616,15 +636,26 @@ export default function App() {
       if (data.complexity?.recommend_ai_stylize && presetId === 'black_gold_enig') {
         toast.warning('检测到繁碎彩图：建议改用「白油彩印」或先经「AI 三色版画重绘」');
       }
-      if (goldStrategy === 'palette_map') {
-        await loadDominantPalette(data.path, paletteK, sugW, sugH, shape, true);
+      if (resetFront.goldStrategy === 'palette_map') {
+        await loadDominantPalette('front', data.path, resetFront.paletteK, sugW, sugH, shape, true);
       } else {
-        await runLivePreview(data.path, nextBack, cleanName, { w: sugW, h: sugH });
+        await runLivePreview(data.path, nextBack, cleanName, {
+          w: sugW,
+          h: sugH,
+          frontGold: resetFront,
+        });
       }
     } else {
+      const resetBack: SideGoldConfig = {
+        ...createDefaultSideGold(),
+        goldStrategy: frontGold.goldStrategy === 'eyes_only' ? 'eyes_only' : 'auto_gold',
+      };
       setBackPath(data.path);
       setBackFileLabel(file.name);
-      await runLivePreview(frontPath, data.path, `${frontLabel} + 背面`);
+      setBackGold(resetBack);
+      await runLivePreview(frontPath, data.path, `${frontLabel} + 背面`, {
+        backGold: resetBack,
+      });
     }
   };
 
@@ -675,15 +706,24 @@ export default function App() {
           free_coupon_mode: true,
           auto_fix: true,
           run_drc: true,
-          gold_strategy: goldStrategy,
-          gold_target_rgb: goldTargetRgb,
-          gold_tolerance: goldTolerance,
-          gold_add_mask_b64: goldAddMaskB64,
-          gold_erase_mask_b64: goldEraseMaskB64,
-          palette_k: paletteK,
-          palette_map: paletteMap.length > 0 ? paletteMap : null,
-          tone_thresholds: toneThresholds,
-          preserve_lineart: preserveLineart,
+          gold_strategy: frontGold.goldStrategy,
+          gold_target_rgb: frontGold.goldTargetRgb,
+          gold_tolerance: frontGold.goldTolerance,
+          gold_add_mask_b64: frontGold.goldAddMaskB64,
+          gold_erase_mask_b64: frontGold.goldEraseMaskB64,
+          palette_k: frontGold.paletteK,
+          palette_map: frontGold.paletteMap.length > 0 ? frontGold.paletteMap : null,
+          tone_thresholds: frontGold.toneThresholds,
+          preserve_lineart: frontGold.preserveLineart,
+          back_gold_strategy: backGold.goldStrategy,
+          back_gold_target_rgb: backGold.goldTargetRgb,
+          back_gold_tolerance: backGold.goldTolerance,
+          back_gold_add_mask_b64: backGold.goldAddMaskB64,
+          back_gold_erase_mask_b64: backGold.goldEraseMaskB64,
+          back_palette_k: backGold.paletteK,
+          back_palette_map: backGold.paletteMap.length > 0 ? backGold.paletteMap : null,
+          back_tone_thresholds: backGold.toneThresholds,
+          back_preserve_lineart: backGold.preserveLineart,
         }),
       });
       if (!resp.ok) {
@@ -931,6 +971,9 @@ export default function App() {
                 <CadInspector2D
                   presetId={presetId}
                   frontPath={frontPath}
+                  backPath={backPath}
+                  activeSide={activeSide}
+                  onChangeActiveSide={(s) => setActiveSide(s)}
                   shape={shape}
                   cornerRadiusMm={cornerRadiusMm}
                   widthMm={widthMm}
@@ -942,32 +985,66 @@ export default function App() {
                   onToggleOrderId={() => setShowOrderId((v) => !v)}
                   onChangeOrderIdCorner={setOrderIdCorner}
                   externalFlipSeq={flipSeq}
-                  onPickGoldRgb={(rgb) => {
-                    setGoldTargetRgb(rgb);
-                    runLivePreview(undefined, undefined, `${frontLabel} · 吸管沉金`, {
+                  onPickGoldRgb={(side, rgb) => {
+                    const nextSide: SideGoldConfig = {
+                      ...(side === 'back' ? backGold : frontGold),
                       goldTargetRgb: rgb,
-                    });
+                    };
+                    if (side === 'back') setBackGold(nextSide);
+                    else setFrontGold(nextSide);
+                    void runLivePreview(
+                      undefined,
+                      undefined,
+                      `${frontLabel} · ${side === 'back' ? '背面' : '正面'}吸管`,
+                      {
+                        frontGold: side === 'front' ? nextSide : frontGold,
+                        backGold: side === 'back' ? nextSide : backGold,
+                      }
+                    );
                   }}
-                  onCommitGoldMasks={(addB64, eraseB64) => {
-                    setGoldAddMaskB64(addB64);
-                    setGoldEraseMaskB64(eraseB64);
-                    runLivePreview(undefined, undefined, `${frontLabel} · 手绘沉金`, {
+                  onCommitGoldMasks={(side, addB64, eraseB64) => {
+                    const nextSide: SideGoldConfig = {
+                      ...(side === 'back' ? backGold : frontGold),
                       goldAddMaskB64: addB64,
                       goldEraseMaskB64: eraseB64,
-                    });
+                    };
+                    if (side === 'back') setBackGold(nextSide);
+                    else setFrontGold(nextSide);
+                    void runLivePreview(
+                      undefined,
+                      undefined,
+                      `${frontLabel} · ${side === 'back' ? '背面' : '正面'}选物镀金`,
+                      {
+                        frontGold: side === 'front' ? nextSide : frontGold,
+                        backGold: side === 'back' ? nextSide : backGold,
+                      }
+                    );
                   }}
-                  onClearAllGoldEdits={() => {
-                    setGoldTargetRgb(null);
-                    setGoldAddMaskB64(null);
-                    setGoldEraseMaskB64(null);
-                    runLivePreview(undefined, undefined, `${frontLabel} · 重置沉金`, {
+                  onClearAllGoldEdits={(side) => {
+                    const nextSide: SideGoldConfig = {
+                      ...(side === 'back' ? backGold : frontGold),
                       goldTargetRgb: null,
                       goldAddMaskB64: null,
                       goldEraseMaskB64: null,
-                    });
-                    toast('已清空手绘沉金修正与吸管选色');
+                    };
+                    if (side === 'back') setBackGold(nextSide);
+                    else setFrontGold(nextSide);
+                    void runLivePreview(
+                      undefined,
+                      undefined,
+                      `${frontLabel} · 清空${side === 'back' ? '背面' : '正面'}沉金修正`,
+                      {
+                        frontGold: side === 'front' ? nextSide : frontGold,
+                        backGold: side === 'back' ? nextSide : backGold,
+                      }
+                    );
+                    toast(`已清空${side === 'back' ? '背面' : '正面'}选物与手绘沉金`);
                   }}
-                  hasManualGoldEdits={Boolean(goldTargetRgb || goldAddMaskB64 || goldEraseMaskB64)}
+                  hasManualGoldEdits={Boolean(
+                    currentSideGold.goldTargetRgb ||
+                      currentSideGold.goldAddMaskB64 ||
+                      currentSideGold.goldEraseMaskB64
+                  )}
                   goldToolRequestSeq={goldToolRequestSeq}
                 />
               )}
@@ -1040,101 +1117,176 @@ export default function App() {
                   thickness: nextThick,
                 });
               }}
-              goldStrategy={goldStrategy}
+              activeSide={activeSide}
+              hasBack={hasBack && Boolean(backPath)}
+              onChangeActiveSide={(s) => setActiveSide(s)}
+              goldStrategy={currentSideGold.goldStrategy}
               onSelectGoldStrategy={(g) => {
-                setGoldStrategy(g);
-                setGoldTargetRgb(null);
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const targetPath = side === 'back' && backPath ? backPath : frontPath;
+                const base = side === 'back' ? backGold : frontGold;
+                const nextSide: SideGoldConfig = { ...base, goldStrategy: g, goldTargetRgb: null };
+                if (side === 'back') setBackGold(nextSide);
+                else setFrontGold(nextSide);
+
                 if (g === 'palette_map') {
-                  if (paletteSwatches.length === 0) {
-                    void loadDominantPalette(frontPath, paletteK, widthMm, heightMm, shape, true);
+                  if (base.paletteSwatches.length === 0) {
+                    void loadDominantPalette(side, targetPath, base.paletteK, widthMm, heightMm, shape, true);
                   } else {
-                    void runLivePreview(undefined, undefined, `${frontLabel} · 主色调色板`, {
-                      goldStrategy: 'palette_map',
-                      goldTargetRgb: null,
-                      paletteK,
-                      paletteMap,
-                    });
+                    void runLivePreview(
+                      undefined,
+                      undefined,
+                      `${frontLabel} · ${side === 'back' ? '背面' : '正面'}调色板`,
+                      {
+                        frontGold: side === 'front' ? nextSide : frontGold,
+                        backGold: side === 'back' ? nextSide : backGold,
+                      }
+                    );
                   }
                 } else {
-                  void runLivePreview(undefined, undefined, `${frontLabel} · ${g}`, {
-                    goldStrategy: g,
-                    goldTargetRgb: null,
-                  });
+                  void runLivePreview(
+                    undefined,
+                    undefined,
+                    `${frontLabel} · ${side === 'back' ? '背面' : '正面'} ${g}`,
+                    {
+                      frontGold: side === 'front' ? nextSide : frontGold,
+                      backGold: side === 'back' ? nextSide : backGold,
+                    }
+                  );
                 }
               }}
-              goldTargetRgb={goldTargetRgb}
-              goldTolerance={goldTolerance}
+              goldTargetRgb={currentSideGold.goldTargetRgb}
+              goldTolerance={currentSideGold.goldTolerance}
               onChangeGoldTolerance={(tol) => {
-                setGoldTolerance(tol);
-                if (goldTargetRgb) {
-                  runLivePreview(undefined, undefined, `${frontLabel} · 吸管沉金`, {
-                    goldTolerance: tol,
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const base = side === 'back' ? backGold : frontGold;
+                const nextSide: SideGoldConfig = { ...base, goldTolerance: tol };
+                if (side === 'back') setBackGold(nextSide);
+                else setFrontGold(nextSide);
+                if (base.goldTargetRgb) {
+                  void runLivePreview(undefined, undefined, `${frontLabel} · 吸管沉金`, {
+                    frontGold: side === 'front' ? nextSide : frontGold,
+                    backGold: side === 'back' ? nextSide : backGold,
                   });
                 }
               }}
               onClearGoldTarget={() => {
-                setGoldTargetRgb(null);
-                runLivePreview(undefined, undefined, `${frontLabel} · ${goldStrategy}`, {
-                  goldTargetRgb: null,
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const base = side === 'back' ? backGold : frontGold;
+                const nextSide: SideGoldConfig = { ...base, goldTargetRgb: null };
+                if (side === 'back') setBackGold(nextSide);
+                else setFrontGold(nextSide);
+                void runLivePreview(undefined, undefined, `${frontLabel} · ${base.goldStrategy}`, {
+                  frontGold: side === 'front' ? nextSide : frontGold,
+                  backGold: side === 'back' ? nextSide : backGold,
                 });
               }}
-              hasManualGoldEdits={Boolean(goldAddMaskB64 || goldEraseMaskB64)}
+              hasManualGoldEdits={Boolean(
+                currentSideGold.goldAddMaskB64 || currentSideGold.goldEraseMaskB64
+              )}
               onClearManualGoldEdits={() => {
-                setGoldAddMaskB64(null);
-                setGoldEraseMaskB64(null);
-                runLivePreview(undefined, undefined, `${frontLabel} · 重置沉金`, {
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const base = side === 'back' ? backGold : frontGold;
+                const nextSide: SideGoldConfig = {
+                  ...base,
                   goldAddMaskB64: null,
                   goldEraseMaskB64: null,
+                };
+                if (side === 'back') setBackGold(nextSide);
+                else setFrontGold(nextSide);
+                void runLivePreview(undefined, undefined, `${frontLabel} · 重置沉金`, {
+                  frontGold: side === 'front' ? nextSide : frontGold,
+                  backGold: side === 'back' ? nextSide : backGold,
                 });
-                toast('已清空 2D 选物/手绘沉金');
+                toast(`已清空${side === 'back' ? '背面' : '正面'} 2D 选物/手绘沉金`);
               }}
               onJumpTo2dGoldTools={() => {
                 setViewMode('2d');
                 setGoldToolRequestSeq((s) => s + 1);
               }}
-              paletteK={paletteK}
-              paletteSwatches={paletteSwatches}
-              paletteMap={paletteMap}
+              paletteK={currentSideGold.paletteK}
+              paletteSwatches={currentSideGold.paletteSwatches}
+              paletteMap={currentSideGold.paletteMap}
               paletteLoading={paletteLoading}
               onChangePaletteK={(k) => {
-                setPaletteK(k);
-                void loadDominantPalette(frontPath, k, widthMm, heightMm, shape, true);
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const targetPath = side === 'back' && backPath ? backPath : frontPath;
+                void loadDominantPalette(side, targetPath, k, widthMm, heightMm, shape, true);
               }}
               onChangePaletteMaterial={(idx, mat) => {
-                const next = [...paletteMap];
-                while (next.length < paletteSwatches.length) {
-                  next.push(paletteSwatches[next.length]?.default_material || 'white');
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const base = side === 'back' ? backGold : frontGold;
+                const nextMap = [...base.paletteMap];
+                while (nextMap.length < base.paletteSwatches.length) {
+                  nextMap.push(base.paletteSwatches[nextMap.length]?.default_material || 'white');
                 }
-                next[idx] = mat;
-                setPaletteMap(next);
-                void runLivePreview(undefined, undefined, `${frontLabel} · 调色板微调`, {
+                nextMap[idx] = mat;
+                const nextSide: SideGoldConfig = {
+                  ...base,
                   goldStrategy: 'palette_map',
-                  paletteMap: next,
-                });
+                  paletteMap: nextMap,
+                };
+                if (side === 'back') setBackGold(nextSide);
+                else setFrontGold(nextSide);
+                void runLivePreview(
+                  undefined,
+                  undefined,
+                  `${frontLabel} · ${side === 'back' ? '背面' : '正面'}调色板`,
+                  {
+                    frontGold: side === 'front' ? nextSide : frontGold,
+                    backGold: side === 'back' ? nextSide : backGold,
+                  }
+                );
               }}
               onResetPaletteMap={() => {
-                const defaults = paletteSwatches.map((s) => s.default_material);
-                setPaletteMap(defaults);
-                void runLivePreview(undefined, undefined, `${frontLabel} · 默认调色板`, {
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const base = side === 'back' ? backGold : frontGold;
+                const defaults = base.paletteSwatches.map((s) => s.default_material);
+                const nextSide: SideGoldConfig = {
+                  ...base,
                   goldStrategy: 'palette_map',
                   paletteMap: defaults,
+                };
+                if (side === 'back') setBackGold(nextSide);
+                else setFrontGold(nextSide);
+                void runLivePreview(undefined, undefined, `${frontLabel} · 默认调色板`, {
+                  frontGold: side === 'front' ? nextSide : frontGold,
+                  backGold: side === 'back' ? nextSide : backGold,
                 });
               }}
-              toneThresholds={toneThresholds}
+              toneThresholds={currentSideGold.toneThresholds}
               onChangeToneThresholds={(nextT, commit) => {
-                setToneThresholds(nextT);
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const base = side === 'back' ? backGold : frontGold;
+                const nextSide: SideGoldConfig = {
+                  ...base,
+                  goldStrategy: 'tone_5_level',
+                  toneThresholds: nextT,
+                };
+                if (side === 'back') setBackGold(nextSide);
+                else setFrontGold(nextSide);
                 if (commit) {
-                  void runLivePreview(undefined, undefined, `${frontLabel} · 五阶物理`, {
-                    goldStrategy: 'tone_5_level',
-                    toneThresholds: nextT,
-                  });
+                  void runLivePreview(
+                    undefined,
+                    undefined,
+                    `${frontLabel} · ${side === 'back' ? '背面' : '正面'}五阶`,
+                    {
+                      frontGold: side === 'front' ? nextSide : frontGold,
+                      backGold: side === 'back' ? nextSide : backGold,
+                    }
+                  );
                 }
               }}
-              preserveLineart={preserveLineart}
+              preserveLineart={currentSideGold.preserveLineart}
               onTogglePreserveLineart={(v) => {
-                setPreserveLineart(v);
+                const side: EditSide = activeSide === 'back' && backPath ? 'back' : 'front';
+                const base = side === 'back' ? backGold : frontGold;
+                const nextSide: SideGoldConfig = { ...base, preserveLineart: v };
+                if (side === 'back') setBackGold(nextSide);
+                else setFrontGold(nextSide);
                 void runLivePreview(undefined, undefined, `${frontLabel} · 线稿保护`, {
-                  preserveLineart: v,
+                  frontGold: side === 'front' ? nextSide : frontGold,
+                  backGold: side === 'back' ? nextSide : backGold,
                 });
               }}
               widthMm={widthMm}

@@ -5,8 +5,11 @@ export type CraftPresetId =
   | 'halftone_retro';
 
 export type BoardShape = 'rounded_rect' | 'contour';
+export type EditSide = 'front' | 'back';
 export type GoldStrategy =
   | 'auto_gold'
+  | 'eyes_only'
+  | 'text_and_frame'
   | 'hero_chroma'
   | 'frame_only'
   | 'none'
@@ -32,6 +35,19 @@ export interface SamPoint {
   x: number;
   y: number;
   label: 1 | 0;
+}
+
+export interface SideGoldConfig {
+  goldStrategy: GoldStrategy;
+  goldTargetRgb: [number, number, number] | null;
+  goldTolerance: number;
+  goldAddMaskB64: string | null;
+  goldEraseMaskB64: string | null;
+  paletteK: number;
+  paletteSwatches: PaletteSwatch[];
+  paletteMap: PcbMaterial[];
+  toneThresholds: [number, number, number, number];
+  preserveLineart: boolean;
 }
 
 export interface LayerUrls {

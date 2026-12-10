@@ -23,7 +23,7 @@ import numpy as np
 from lceda_art2pcb.pipeline.preprocess import PreparedArtwork
 
 VALID_PCB_MATERIALS = ("black", "copper_black", "bare_fr4", "gold", "white")
-DEFAULT_TONE_THRESHOLDS = (52, 108, 152, 198)
+DEFAULT_TONE_THRESHOLDS = (60, 122, 148, 178)
 
 _PALETTE_LOCK = threading.Lock()
 _PALETTE_CACHE: OrderedDict[tuple[str, int, int, int], PaletteAnalysis] = OrderedDict()
@@ -76,34 +76,29 @@ def _is_skin_rgb(r: int, g: int, b: int) -> bool:
 
 
 def _suggest_default_materials(swatches: list[PaletteSwatch]) -> list[str]:
-    """Propose a restrained Black-Gold-White material assignment for the K swatches."""
+    """Propose a restrained luxury Black-Gold-White assignment (never sprawling hair gold)."""
     materials: list[str] = []
-    # Pick at most one primary vivid non-skin accent swatch for gold (keeping gold area <= 26%)
+    # Only promote AT MOST ONE compact focal accent swatch (<= 13% area) to gold by default!
     gold_candidates = sorted(
         (
             s
             for s in swatches
             if not s.is_skin_like
-            and s.chroma >= 26.0
-            and s.luma >= 78.0
-            and 0.012 <= s.ratio <= 0.28
+            and s.chroma >= 30.0
+            and s.luma >= 82.0
+            and 0.008 <= s.ratio <= 0.13
         ),
-        key=lambda s: (s.chroma * (1.0 + min(0.6, s.ratio * 2.0))),
+        key=lambda s: s.chroma,
         reverse=True,
     )
-    gold_indices: set[int] = set()
-    gold_area = 0.0
-    for cand in gold_candidates:
-        if gold_area + cand.ratio <= 0.26 and len(gold_indices) < 2:
-            gold_indices.add(cand.index)
-            gold_area += cand.ratio
+    gold_indices: set[int] = {gold_candidates[0].index} if gold_candidates else set()
 
     for s in swatches:
         if s.index in gold_indices:
             materials.append("gold")
-        elif s.luma <= 72.0:
+        elif s.luma <= 76.0:
             materials.append("black")
-        elif s.luma <= 118.0 and s.chroma < 32.0:
+        elif s.luma <= 116.0 and s.chroma < 26.0:
             materials.append("copper_black")
         else:
             materials.append("white")

@@ -15,6 +15,7 @@ import type {
   BoardShape,
   ComplexityReport,
   CraftPresetId,
+  EditSide,
   GoldStrategy,
   PaletteSwatch,
   PcbMaterial,
@@ -23,6 +24,9 @@ import type {
 interface PrepressInspectorProps {
   presetId: CraftPresetId;
   onSelectPreset: (p: CraftPresetId) => void;
+  activeSide: EditSide;
+  hasBack: boolean;
+  onChangeActiveSide: (s: EditSide) => void;
   goldStrategy: GoldStrategy;
   onSelectGoldStrategy: (g: GoldStrategy) => void;
   goldTargetRgb: [number, number, number] | null;
@@ -82,10 +86,10 @@ const CRAFTS: { id: CraftPresetId; label: string; dot: string }[] = [
 ];
 
 const GOLD_STRATEGIES: { id: GoldStrategy; label: string }[] = [
-  { id: 'auto_gold', label: '经典金饰' },
-  { id: 'hero_chroma', label: '焦点色转金' },
-  { id: 'frame_only', label: '纯黑白+金框' },
-  { id: 'none', label: '纯黑白无金' },
+  { id: 'eyes_only', label: '仅瞳孔点金' },
+  { id: 'text_and_frame', label: '字体与金框' },
+  { id: 'auto_gold', label: '克制点金' },
+  { id: 'none', label: '纯黑白版画' },
 ];
 
 const PCB_MATERIALS: { id: PcbMaterial; short: string; title: string; swatch: string }[] = [
@@ -97,9 +101,9 @@ const PCB_MATERIALS: { id: PcbMaterial; short: string; title: string; swatch: st
 ];
 
 const FIVE_TONE_PRESETS: { label: string; thresholds: [number, number, number, number] }[] = [
-  { label: '经典五阶', thresholds: [52, 108, 152, 198] },
-  { label: '黑金高反差', thresholds: [76, 118, 134, 186] },
-  { label: '重浮雕暗纹', thresholds: [38, 128, 148, 206] },
+  { label: '克制五阶', thresholds: [60, 122, 148, 178] },
+  { label: '黑金高反差', thresholds: [76, 128, 144, 176] },
+  { label: '重浮雕暗纹', thresholds: [42, 134, 154, 192] },
 ];
 
 const THICKNESS_OPTIONS = [0.8, 1.0, 1.2, 1.6];
@@ -107,6 +111,9 @@ const THICKNESS_OPTIONS = [0.8, 1.0, 1.2, 1.6];
 export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
   presetId,
   onSelectPreset,
+  activeSide,
+  hasBack,
+  onChangeActiveSide,
   goldStrategy,
   onSelectGoldStrategy,
   goldTargetRgb,
@@ -236,19 +243,45 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
             })}
           </div>
 
-          {/* 1B. ENIG Gold & Physical Layer Assignment Studio (black_gold_enig only) */}
+          {/* 1B. ENIG Gold & Physical Layer Assignment Studio (black_gold_enig only, Front & Back!) */}
           {presetId === 'black_gold_enig' && (
             <div className="mt-4 space-y-3 border-t border-[#26262B] pt-4">
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-[#8E8E98]">分层与沉金模式</span>
-                <button
-                  type="button"
-                  onClick={onJumpTo2dGoldTools}
-                  className="flex cursor-pointer items-center gap-1 rounded-md border border-[#303039] bg-[#141417] px-2 py-0.5 text-[12px] text-[#D4D4DC] hover:border-[#4A4A55] hover:text-white"
-                >
-                  <Wand2 className="h-3 w-3" />
-                  <span>2D 智能选物</span>
-                </button>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-medium text-[#8E8E98]">分层与沉金</span>
+                <div className="flex items-center gap-1.5">
+                  {hasBack && (
+                    <div className="flex rounded-md border border-[#2A2A32] bg-[#121214] p-0.5 text-[11px]">
+                      {(
+                        [
+                          { id: 'front', label: '正面' },
+                          { id: 'back', label: '背面' },
+                        ] as const
+                      ).map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => onChangeActiveSide(s.id)}
+                          className={`cursor-pointer rounded px-2 py-0.5 transition-colors ${
+                            activeSide === s.id
+                              ? 'bg-[#2C2C34] font-medium text-[#F2F2F5]'
+                              : 'text-[#8E8E98] hover:text-[#D4D4DC]'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onJumpTo2dGoldTools}
+                    title="在 2D 中用 MobileSAM 点选单个人物/瞳孔/道具一键镀金"
+                    className="flex cursor-pointer items-center gap-1 rounded-md border border-[#303039] bg-[#141417] px-2 py-0.5 text-[12px] text-[#D4D4DC] hover:border-[#4A4A55] hover:text-white"
+                  >
+                    <Wand2 className="h-3 w-3" />
+                    <span>选物镀金</span>
+                  </button>
+                </div>
               </div>
 
               {/* 3-Tab Mode Switcher: 智能 / 色板 / 五阶 */}

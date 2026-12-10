@@ -108,6 +108,16 @@ class PreviewRequest(BaseModel):
     palette_map: list[str] | None = None
     tone_thresholds: list[int] | None = None
     preserve_lineart: bool = True
+    # Independent Back-side layer & gold controls (full dual-side parity!)
+    back_gold_strategy: GoldStrategy | None = None
+    back_gold_target_rgb: list[int] | None = None
+    back_gold_tolerance: float = 28.0
+    back_gold_add_mask_b64: str | None = None
+    back_gold_erase_mask_b64: str | None = None
+    back_palette_k: int = 7
+    back_palette_map: list[str] | None = None
+    back_tone_thresholds: list[int] | None = None
+    back_preserve_lineart: bool = True
 
 
 class PaletteRequest(BaseModel):
@@ -466,18 +476,32 @@ def create_app() -> FastAPI:
                 masks_b = None
                 if back_p is not None:
                     back_art = prepare_artwork(back_p, spec.board, ppmm=preview_ppmm)
-                    # Back side uses auto_gold unless classic global strategy is chosen
                     back_strategy = (
-                        GoldStrategy.AUTO_GOLD
-                        if req.gold_strategy
-                        in (GoldStrategy.PALETTE_MAP, GoldStrategy.TONE_5_LEVEL)
-                        else req.gold_strategy
+                        req.back_gold_strategy
+                        if req.back_gold_strategy is not None
+                        else (
+                            GoldStrategy.AUTO_GOLD
+                            if req.gold_strategy
+                            in (GoldStrategy.PALETTE_MAP, GoldStrategy.TONE_5_LEVEL)
+                            else req.gold_strategy
+                        )
                     )
+                    back_add_mask = _decode_mask_b64(req.back_gold_add_mask_b64)
+                    back_erase_mask = _decode_mask_b64(req.back_gold_erase_mask_b64)
+                    back_target_rgb = _parse_rgb(req.back_gold_target_rgb)
                     masks_b = split_craft_layers(
                         back_art,
                         spec.preset_id,
                         min_feature_mm=spec.min_feature_mm,
                         gold_strategy=back_strategy,
+                        gold_target_rgb=back_target_rgb,
+                        gold_tolerance=req.back_gold_tolerance,
+                        gold_add_mask=back_add_mask,
+                        gold_erase_mask=back_erase_mask,
+                        palette_k=req.back_palette_k,
+                        palette_map=req.back_palette_map,
+                        tone_thresholds=req.back_tone_thresholds,
+                        preserve_lineart=req.back_preserve_lineart,
                     )
 
                 geom = vectorize_artwork(
@@ -538,6 +562,27 @@ def create_app() -> FastAPI:
             erase_mask_path = work_dir / "user_gold_erase.png"
             Image.fromarray(erase_arr, mode="L").save(erase_mask_path)
 
+        back_add_mask_path: Path | None = None
+        back_erase_mask_path: Path | None = None
+        back_add_arr = _decode_mask_b64(req.back_gold_add_mask_b64)
+        if back_add_arr is not None:
+            back_add_mask_path = work_dir / "user_back_gold_add.png"
+            Image.fromarray(back_add_arr, mode="L").save(back_add_mask_path)
+        back_erase_arr = _decode_mask_b64(req.back_gold_erase_mask_b64)
+        if back_erase_arr is not None:
+            back_erase_mask_path = work_dir / "user_back_gold_erase.png"
+            Image.fromarray(back_erase_arr, mode="L").save(back_erase_mask_path)
+
+        eff_back_strategy = (
+            req.back_gold_strategy
+            if req.back_gold_strategy is not None
+            else (
+                GoldStrategy.AUTO_GOLD
+                if req.gold_strategy in (GoldStrategy.PALETTE_MAP, GoldStrategy.TONE_5_LEVEL)
+                else req.gold_strategy
+            )
+        )
+
         spec = DesignSpec(
             project_name=req.project_name,
             preset_id=req.preset_id,
@@ -564,6 +609,15 @@ def create_app() -> FastAPI:
             palette_map=req.palette_map,
             tone_thresholds=req.tone_thresholds,
             preserve_lineart=req.preserve_lineart,
+            back_gold_strategy=eff_back_strategy,
+            back_gold_target_rgb=_parse_rgb(req.back_gold_target_rgb),
+            back_gold_tolerance=req.back_gold_tolerance,
+            back_gold_add_mask_path=back_add_mask_path,
+            back_gold_erase_mask_path=back_erase_mask_path,
+            back_palette_k=req.back_palette_k,
+            back_palette_map=req.back_palette_map,
+            back_tone_thresholds=req.back_tone_thresholds,
+            back_preserve_lineart=req.back_preserve_lineart,
         )
         with _PIPELINE_LOCK:
             try:
