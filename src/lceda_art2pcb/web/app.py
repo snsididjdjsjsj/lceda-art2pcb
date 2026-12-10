@@ -29,12 +29,14 @@ from lceda_art2pcb.domain.models import (
     CraftPresetId,
     DesignSpec,
     GoldStrategy,
+    TextOverlayItem,
 )
 from lceda_art2pcb.domain.presets import get_preset, list_presets
 from lceda_art2pcb.orchestrator import run_build_pipeline
 from lceda_art2pcb.pipeline import (
     analyze_image_complexity,
     audit_artwork_quality,
+    detect_grounded_focal_points,
     extract_dominant_palette,
     prepare_artwork,
     render_studio_layers,
@@ -104,20 +106,38 @@ class PreviewRequest(BaseModel):
     gold_tolerance: float = 28.0
     gold_add_mask_b64: str | None = None
     gold_erase_mask_b64: str | None = None
+    black_add_mask_b64: str | None = None
+    white_add_mask_b64: str | None = None
     palette_k: int = 7
     palette_map: list[str] | None = None
     tone_thresholds: list[int] | None = None
     preserve_lineart: bool = True
+    shadow_depth: int = 68
+    line_weight: float = 1.0
+    invert_bw: bool = False
+    art_scale: float = 1.0
+    art_offset_x: float = 0.0
+    art_offset_y: float = 0.0
+    text_overlays: list[TextOverlayItem] = []
     # Independent Back-side layer & gold controls (full dual-side parity!)
     back_gold_strategy: GoldStrategy | None = None
     back_gold_target_rgb: list[int] | None = None
     back_gold_tolerance: float = 28.0
     back_gold_add_mask_b64: str | None = None
     back_gold_erase_mask_b64: str | None = None
+    back_black_add_mask_b64: str | None = None
+    back_white_add_mask_b64: str | None = None
     back_palette_k: int = 7
     back_palette_map: list[str] | None = None
     back_tone_thresholds: list[int] | None = None
     back_preserve_lineart: bool = True
+    back_shadow_depth: int = 68
+    back_line_weight: float = 1.0
+    back_invert_bw: bool = False
+    back_art_scale: float = 1.0
+    back_art_offset_x: float = 0.0
+    back_art_offset_y: float = 0.0
+    back_text_overlays: list[TextOverlayItem] = []
 
 
 class PaletteRequest(BaseModel):
@@ -127,6 +147,20 @@ class PaletteRequest(BaseModel):
     shape: BoardShape = BoardShape.ROUNDED_RECT
     corner_radius_mm: float = 2.0
     palette_k: int = 7
+    art_scale: float = 1.0
+    art_offset_x: float = 0.0
+    art_offset_y: float = 0.0
+
+
+class FocalDetectRequest(BaseModel):
+    front_path: str
+    width_mm: float = 100.0
+    height_mm: float = 56.0
+    shape: BoardShape = BoardShape.ROUNDED_RECT
+    corner_radius_mm: float = 2.0
+    art_scale: float = 1.0
+    art_offset_x: float = 0.0
+    art_offset_y: float = 0.0
 
 
 class SegmentPoint(BaseModel):
@@ -141,6 +175,9 @@ class SegmentPointRequest(BaseModel):
     height_mm: float = 56.0
     shape: BoardShape = BoardShape.ROUNDED_RECT
     corner_radius_mm: float = 2.0
+    art_scale: float = 1.0
+    art_offset_x: float = 0.0
+    art_offset_y: float = 0.0
     points: list[SegmentPoint]
 
 
@@ -363,7 +400,14 @@ def create_app() -> FastAPI:
             corner_radius_mm=req.corner_radius_mm,
             free_coupon_mode=False,
         )
-        art = prepare_artwork(front_p, board, ppmm=14.0)
+        art = prepare_artwork(
+            front_p,
+            board,
+            ppmm=14.0,
+            art_scale=req.art_scale,
+            art_offset_x=req.art_offset_x,
+            art_offset_y=req.art_offset_y,
+        )
         safe_mask = _rasterize_polygon(
             art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
         )
@@ -373,6 +417,36 @@ def create_app() -> FastAPI:
             "k": pal.k,
             "swatches": [asdict(s) for s in pal.swatches],
             "default_materials": pal.default_materials,
+        }
+
+    @app.post("/api/ai/focal_points")
+    def api_ai_focal_points(req: FocalDetectRequest) -> dict[str, Any]:
+        front_p = _resolve_safe_path(req.front_path)
+        board = BoardConfig(
+            width_mm=req.width_mm,
+            height_mm=req.height_mm,
+            shape=req.shape,
+            corner_radius_mm=req.corner_radius_mm,
+            free_coupon_mode=False,
+        )
+        with _PIPELINE_LOCK:
+            art = prepare_artwork(
+                front_p,
+                board,
+                ppmm=14.0,
+                art_scale=req.art_scale,
+                art_offset_x=req.art_offset_x,
+                art_offset_y=req.art_offset_y,
+            )
+            safe_mask = _rasterize_polygon(
+                art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
+            )
+            cands = detect_grounded_focal_points(art.rgb, safe_mask, ppmm=14.0)
+            gc.collect()
+        return {
+            "ok": True,
+            "count": len(cands),
+            "candidates": [asdict(c) for c in cands],
         }
 
     @app.post("/api/segment/point")
@@ -386,7 +460,14 @@ def create_app() -> FastAPI:
             free_coupon_mode=False,
         )
         with _PIPELINE_LOCK:
-            art = prepare_artwork(front_p, board, ppmm=14.0)
+            art = prepare_artwork(
+                front_p,
+                board,
+                ppmm=14.0,
+                art_scale=req.art_scale,
+                art_offset_x=req.art_offset_x,
+                art_offset_y=req.art_offset_y,
+            )
             safe_mask = _rasterize_polygon(
                 art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
             )
@@ -450,32 +531,49 @@ def create_app() -> FastAPI:
         preview_ppmm = 14.0
         with _PIPELINE_LOCK:
             try:
-                front_art = prepare_artwork(front_p, spec.board, ppmm=preview_ppmm)
+                front_art = prepare_artwork(
+                    front_p,
+                    spec.board,
+                    ppmm=preview_ppmm,
+                    art_scale=req.art_scale,
+                    art_offset_x=req.art_offset_x,
+                    art_offset_y=req.art_offset_y,
+                )
                 comp_f = analyze_image_complexity(
                     front_art.rgb, front_art.board_mask, spec.preset_id
                 )
-                add_mask = _decode_mask_b64(req.gold_add_mask_b64)
-                erase_mask = _decode_mask_b64(req.gold_erase_mask_b64)
-                target_rgb = _parse_rgb(req.gold_target_rgb)
                 masks_f = split_craft_layers(
                     front_art,
                     spec.preset_id,
                     min_feature_mm=spec.min_feature_mm,
                     gold_strategy=req.gold_strategy,
-                    gold_target_rgb=target_rgb,
+                    gold_target_rgb=_parse_rgb(req.gold_target_rgb),
                     gold_tolerance=req.gold_tolerance,
-                    gold_add_mask=add_mask,
-                    gold_erase_mask=erase_mask,
+                    gold_add_mask=_decode_mask_b64(req.gold_add_mask_b64),
+                    gold_erase_mask=_decode_mask_b64(req.gold_erase_mask_b64),
+                    black_add_mask=_decode_mask_b64(req.black_add_mask_b64),
+                    white_add_mask=_decode_mask_b64(req.white_add_mask_b64),
                     palette_k=req.palette_k,
                     palette_map=req.palette_map,
                     tone_thresholds=req.tone_thresholds,
                     preserve_lineart=req.preserve_lineart,
+                    shadow_depth=req.shadow_depth,
+                    line_weight=req.line_weight,
+                    invert_bw=req.invert_bw,
+                    text_overlays=req.text_overlays,
                 )
 
                 back_art = None
                 masks_b = None
                 if back_p is not None:
-                    back_art = prepare_artwork(back_p, spec.board, ppmm=preview_ppmm)
+                    back_art = prepare_artwork(
+                        back_p,
+                        spec.board,
+                        ppmm=preview_ppmm,
+                        art_scale=req.back_art_scale,
+                        art_offset_x=req.back_art_offset_x,
+                        art_offset_y=req.back_art_offset_y,
+                    )
                     back_strategy = (
                         req.back_gold_strategy
                         if req.back_gold_strategy is not None
@@ -486,22 +584,25 @@ def create_app() -> FastAPI:
                             else req.gold_strategy
                         )
                     )
-                    back_add_mask = _decode_mask_b64(req.back_gold_add_mask_b64)
-                    back_erase_mask = _decode_mask_b64(req.back_gold_erase_mask_b64)
-                    back_target_rgb = _parse_rgb(req.back_gold_target_rgb)
                     masks_b = split_craft_layers(
                         back_art,
                         spec.preset_id,
                         min_feature_mm=spec.min_feature_mm,
                         gold_strategy=back_strategy,
-                        gold_target_rgb=back_target_rgb,
+                        gold_target_rgb=_parse_rgb(req.back_gold_target_rgb),
                         gold_tolerance=req.back_gold_tolerance,
-                        gold_add_mask=back_add_mask,
-                        gold_erase_mask=back_erase_mask,
+                        gold_add_mask=_decode_mask_b64(req.back_gold_add_mask_b64),
+                        gold_erase_mask=_decode_mask_b64(req.back_gold_erase_mask_b64),
+                        black_add_mask=_decode_mask_b64(req.back_black_add_mask_b64),
+                        white_add_mask=_decode_mask_b64(req.back_white_add_mask_b64),
                         palette_k=req.back_palette_k,
                         palette_map=req.back_palette_map,
                         tone_thresholds=req.back_tone_thresholds,
                         preserve_lineart=req.back_preserve_lineart,
+                        shadow_depth=req.back_shadow_depth,
+                        line_weight=req.back_line_weight,
+                        invert_bw=req.back_invert_bw,
+                        text_overlays=req.back_text_overlays,
                     )
 
                 geom = vectorize_artwork(
@@ -551,27 +652,28 @@ def create_app() -> FastAPI:
         build_id = f"build_{uuid.uuid4().hex[:8]}"
         work_dir = WEB_SESSIONS_DIR / build_id
         work_dir.mkdir(parents=True, exist_ok=True)
-        add_mask_path: Path | None = None
-        erase_mask_path: Path | None = None
-        add_arr = _decode_mask_b64(req.gold_add_mask_b64)
-        if add_arr is not None:
-            add_mask_path = work_dir / "user_gold_add.png"
-            Image.fromarray(add_arr, mode="L").save(add_mask_path)
-        erase_arr = _decode_mask_b64(req.gold_erase_mask_b64)
-        if erase_arr is not None:
-            erase_mask_path = work_dir / "user_gold_erase.png"
-            Image.fromarray(erase_arr, mode="L").save(erase_mask_path)
+        def _save_opt_mask(b64: str | None, fname: str) -> Path | None:
+            arr = _decode_mask_b64(b64)
+            if arr is None:
+                return None
+            p = work_dir / fname
+            Image.fromarray(arr, mode="L").save(p)
+            return p
 
-        back_add_mask_path: Path | None = None
-        back_erase_mask_path: Path | None = None
-        back_add_arr = _decode_mask_b64(req.back_gold_add_mask_b64)
-        if back_add_arr is not None:
-            back_add_mask_path = work_dir / "user_back_gold_add.png"
-            Image.fromarray(back_add_arr, mode="L").save(back_add_mask_path)
-        back_erase_arr = _decode_mask_b64(req.back_gold_erase_mask_b64)
-        if back_erase_arr is not None:
-            back_erase_mask_path = work_dir / "user_back_gold_erase.png"
-            Image.fromarray(back_erase_arr, mode="L").save(back_erase_mask_path)
+        add_mask_path = _save_opt_mask(req.gold_add_mask_b64, "user_gold_add.png")
+        erase_mask_path = _save_opt_mask(req.gold_erase_mask_b64, "user_gold_erase.png")
+        black_mask_path = _save_opt_mask(req.black_add_mask_b64, "user_black_add.png")
+        white_mask_path = _save_opt_mask(req.white_add_mask_b64, "user_white_add.png")
+        back_add_mask_path = _save_opt_mask(req.back_gold_add_mask_b64, "user_back_gold_add.png")
+        back_erase_mask_path = _save_opt_mask(
+            req.back_gold_erase_mask_b64, "user_back_gold_erase.png"
+        )
+        back_black_mask_path = _save_opt_mask(
+            req.back_black_add_mask_b64, "user_back_black_add.png"
+        )
+        back_white_mask_path = _save_opt_mask(
+            req.back_white_add_mask_b64, "user_back_white_add.png"
+        )
 
         eff_back_strategy = (
             req.back_gold_strategy
@@ -605,19 +707,37 @@ def create_app() -> FastAPI:
             gold_tolerance=req.gold_tolerance,
             gold_add_mask_path=add_mask_path,
             gold_erase_mask_path=erase_mask_path,
+            black_add_mask_path=black_mask_path,
+            white_add_mask_path=white_mask_path,
             palette_k=req.palette_k,
             palette_map=req.palette_map,
             tone_thresholds=req.tone_thresholds,
             preserve_lineart=req.preserve_lineart,
+            shadow_depth=req.shadow_depth,
+            line_weight=req.line_weight,
+            invert_bw=req.invert_bw,
+            art_scale=req.art_scale,
+            art_offset_x=req.art_offset_x,
+            art_offset_y=req.art_offset_y,
+            text_overlays=req.text_overlays,
             back_gold_strategy=eff_back_strategy,
             back_gold_target_rgb=_parse_rgb(req.back_gold_target_rgb),
             back_gold_tolerance=req.back_gold_tolerance,
             back_gold_add_mask_path=back_add_mask_path,
             back_gold_erase_mask_path=back_erase_mask_path,
+            back_black_add_mask_path=back_black_mask_path,
+            back_white_add_mask_path=back_white_mask_path,
             back_palette_k=req.back_palette_k,
             back_palette_map=req.back_palette_map,
             back_tone_thresholds=req.back_tone_thresholds,
             back_preserve_lineart=req.back_preserve_lineart,
+            back_shadow_depth=req.back_shadow_depth,
+            back_line_weight=req.back_line_weight,
+            back_invert_bw=req.back_invert_bw,
+            back_art_scale=req.back_art_scale,
+            back_art_offset_x=req.back_art_offset_x,
+            back_art_offset_y=req.back_art_offset_y,
+            back_text_overlays=req.back_text_overlays,
         )
         with _PIPELINE_LOCK:
             try:

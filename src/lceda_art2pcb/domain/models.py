@@ -38,6 +38,18 @@ class GoldStrategy(StrEnum):
     TONE_5_LEVEL = "tone_5_level"  # rei512/img2pcb 5-tone physical PCB luminance stackup
 
 
+class TextOverlayItem(BaseModel):
+    """Draggable custom typography / badge element rendered natively onto PCB physical layers."""
+
+    id: str
+    text: str = Field(min_length=1, max_length=64)
+    x_norm: float = Field(default=0.5, ge=0.0, le=1.0)
+    y_norm: float = Field(default=0.14, ge=0.0, le=1.0)
+    font_size_mm: float = Field(default=6.5, ge=2.0, le=28.0)
+    vertical: bool = False
+    material: Literal["gold", "white", "black"] = "gold"
+
+
 class CheckSeverity(StrEnum):
     """Validation issue severity."""
 
@@ -95,20 +107,38 @@ class DesignSpec(BaseModel):
     gold_tolerance: float = Field(default=28.0, ge=8.0, le=75.0)
     gold_add_mask_path: Path | None = None
     gold_erase_mask_path: Path | None = None
+    black_add_mask_path: Path | None = None
+    white_add_mask_path: Path | None = None
     palette_k: int = Field(default=7, ge=4, le=10)
     palette_map: list[str] | None = None
     tone_thresholds: list[int] | None = None
     preserve_lineart: bool = True
+    shadow_depth: int = Field(default=68, ge=0, le=120)
+    line_weight: float = Field(default=1.0, ge=0.6, le=2.0)
+    invert_bw: bool = False
+    art_scale: float = Field(default=1.0, ge=0.6, le=1.6)
+    art_offset_x: float = Field(default=0.0, ge=-0.4, le=0.4)
+    art_offset_y: float = Field(default=0.0, ge=-0.4, le=0.4)
+    text_overlays: list[TextOverlayItem] = Field(default_factory=list)
     # Independent Back-side layer & gold controls (dual-sided PCB parity!)
     back_gold_strategy: GoldStrategy = GoldStrategy.AUTO_GOLD
     back_gold_target_rgb: tuple[int, int, int] | None = None
     back_gold_tolerance: float = Field(default=28.0, ge=8.0, le=75.0)
     back_gold_add_mask_path: Path | None = None
     back_gold_erase_mask_path: Path | None = None
+    back_black_add_mask_path: Path | None = None
+    back_white_add_mask_path: Path | None = None
     back_palette_k: int = Field(default=7, ge=4, le=10)
     back_palette_map: list[str] | None = None
     back_tone_thresholds: list[int] | None = None
     back_preserve_lineart: bool = True
+    back_shadow_depth: int = Field(default=68, ge=0, le=120)
+    back_line_weight: float = Field(default=1.0, ge=0.6, le=2.0)
+    back_invert_bw: bool = False
+    back_art_scale: float = Field(default=1.0, ge=0.6, le=1.6)
+    back_art_offset_x: float = Field(default=0.0, ge=-0.4, le=0.4)
+    back_art_offset_y: float = Field(default=0.0, ge=-0.4, le=0.4)
+    back_text_overlays: list[TextOverlayItem] = Field(default_factory=list)
 
     @field_validator("project_name")
     @classmethod

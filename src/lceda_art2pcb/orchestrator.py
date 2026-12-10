@@ -76,22 +76,21 @@ def run_build_pipeline(
     out_path = Path(output_dir).resolve()
     out_path.mkdir(parents=True, exist_ok=True)
 
-    front_art = prepare_artwork(frozen_spec.front_image, frozen_spec.board)
+    front_art = prepare_artwork(
+        frozen_spec.front_image,
+        frozen_spec.board,
+        art_scale=frozen_spec.art_scale,
+        art_offset_x=frozen_spec.art_offset_x,
+        art_offset_y=frozen_spec.art_offset_y,
+    )
     complexity_front = analyze_image_complexity(
         front_art.rgb, front_art.board_mask, frozen_spec.preset_id
     )
     import cv2
 
-    add_mask_arr = (
-        cv2.imread(str(frozen_spec.gold_add_mask_path), cv2.IMREAD_GRAYSCALE)
-        if frozen_spec.gold_add_mask_path and frozen_spec.gold_add_mask_path.exists()
-        else None
-    )
-    erase_mask_arr = (
-        cv2.imread(str(frozen_spec.gold_erase_mask_path), cv2.IMREAD_GRAYSCALE)
-        if frozen_spec.gold_erase_mask_path and frozen_spec.gold_erase_mask_path.exists()
-        else None
-    )
+    def _read_opt_mask(p: Path | None) -> Any:
+        return cv2.imread(str(p), cv2.IMREAD_GRAYSCALE) if p and p.exists() else None
+
     front_masks = split_craft_layers(
         front_art,
         frozen_spec.preset_id,
@@ -99,32 +98,33 @@ def run_build_pipeline(
         gold_strategy=frozen_spec.gold_strategy,
         gold_target_rgb=frozen_spec.gold_target_rgb,
         gold_tolerance=frozen_spec.gold_tolerance,
-        gold_add_mask=add_mask_arr,
-        gold_erase_mask=erase_mask_arr,
+        gold_add_mask=_read_opt_mask(frozen_spec.gold_add_mask_path),
+        gold_erase_mask=_read_opt_mask(frozen_spec.gold_erase_mask_path),
+        black_add_mask=_read_opt_mask(frozen_spec.black_add_mask_path),
+        white_add_mask=_read_opt_mask(frozen_spec.white_add_mask_path),
         palette_k=frozen_spec.palette_k,
         palette_map=frozen_spec.palette_map,
         tone_thresholds=frozen_spec.tone_thresholds,
         preserve_lineart=frozen_spec.preserve_lineart,
+        shadow_depth=frozen_spec.shadow_depth,
+        line_weight=frozen_spec.line_weight,
+        invert_bw=frozen_spec.invert_bw,
+        text_overlays=frozen_spec.text_overlays,
     )
 
     back_art = None
     back_masks = None
     complexity_back = None
     if frozen_spec.back_image is not None:
-        back_art = prepare_artwork(frozen_spec.back_image, frozen_spec.board)
+        back_art = prepare_artwork(
+            frozen_spec.back_image,
+            frozen_spec.board,
+            art_scale=frozen_spec.back_art_scale,
+            art_offset_x=frozen_spec.back_art_offset_x,
+            art_offset_y=frozen_spec.back_art_offset_y,
+        )
         complexity_back = analyze_image_complexity(
             back_art.rgb, back_art.board_mask, frozen_spec.preset_id
-        )
-        back_add_arr = (
-            cv2.imread(str(frozen_spec.back_gold_add_mask_path), cv2.IMREAD_GRAYSCALE)
-            if frozen_spec.back_gold_add_mask_path and frozen_spec.back_gold_add_mask_path.exists()
-            else None
-        )
-        back_erase_arr = (
-            cv2.imread(str(frozen_spec.back_gold_erase_mask_path), cv2.IMREAD_GRAYSCALE)
-            if frozen_spec.back_gold_erase_mask_path
-            and frozen_spec.back_gold_erase_mask_path.exists()
-            else None
         )
         back_masks = split_craft_layers(
             back_art,
@@ -133,12 +133,18 @@ def run_build_pipeline(
             gold_strategy=frozen_spec.back_gold_strategy,
             gold_target_rgb=frozen_spec.back_gold_target_rgb,
             gold_tolerance=frozen_spec.back_gold_tolerance,
-            gold_add_mask=back_add_arr,
-            gold_erase_mask=back_erase_arr,
+            gold_add_mask=_read_opt_mask(frozen_spec.back_gold_add_mask_path),
+            gold_erase_mask=_read_opt_mask(frozen_spec.back_gold_erase_mask_path),
+            black_add_mask=_read_opt_mask(frozen_spec.back_black_add_mask_path),
+            white_add_mask=_read_opt_mask(frozen_spec.back_white_add_mask_path),
             palette_k=frozen_spec.back_palette_k,
             palette_map=frozen_spec.back_palette_map,
             tone_thresholds=frozen_spec.back_tone_thresholds,
             preserve_lineart=frozen_spec.back_preserve_lineart,
+            shadow_depth=frozen_spec.back_shadow_depth,
+            line_weight=frozen_spec.back_line_weight,
+            invert_bw=frozen_spec.back_invert_bw,
+            text_overlays=frozen_spec.back_text_overlays,
         )
 
     geom = vectorize_artwork(

@@ -22,9 +22,25 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { BoardShape, CraftPresetId, EditSide, LayerUrls, OrderIdCorner, SamPoint } from '../types';
+import type {
+  BoardShape,
+  CraftPresetId,
+  EditSide,
+  LayerUrls,
+  OrderIdCorner,
+  SamPoint,
+  TextOverlayItem,
+} from '../types';
 
 type Tool2D = 'pan' | 'sam' | 'eyedropper' | 'brush' | 'eraser';
+type BrushMat = 'gold' | 'black' | 'white';
+
+interface SideMaskBundle {
+  goldAdd: string | null;
+  goldErase: string | null;
+  blackAdd: string | null;
+  whiteAdd: string | null;
+}
 
 interface CadInspector2DProps {
   presetId: CraftPresetId;
@@ -36,6 +52,11 @@ interface CadInspector2DProps {
   cornerRadiusMm: number;
   widthMm: number;
   heightMm: number;
+  artScale: number;
+  artOffsetX: number;
+  artOffsetY: number;
+  textOverlays: TextOverlayItem[];
+  onMoveTextOverlay: (id: string, xNorm: number, yNorm: number) => void;
   layers: LayerUrls;
   hasBack: boolean;
   showOrderId: boolean;
@@ -44,7 +65,7 @@ interface CadInspector2DProps {
   onChangeOrderIdCorner: (c: OrderIdCorner) => void;
   externalFlipSeq: number;
   onPickGoldRgb: (side: EditSide, rgb: [number, number, number]) => void;
-  onCommitGoldMasks: (side: EditSide, addB64: string | null, eraseB64: string | null) => void;
+  onCommitMasks: (side: EditSide, bundle: SideMaskBundle) => void;
   onClearAllGoldEdits: (side: EditSide) => void;
   hasManualGoldEdits: boolean;
   goldToolRequestSeq: number;
@@ -60,6 +81,11 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   cornerRadiusMm,
   widthMm,
   heightMm,
+  artScale,
+  artOffsetX,
+  artOffsetY,
+  textOverlays,
+  onMoveTextOverlay,
   layers,
   hasBack,
   showOrderId,
@@ -68,18 +94,28 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   onChangeOrderIdCorner,
   externalFlipSeq,
   onPickGoldRgb,
-  onCommitGoldMasks,
+  onCommitMasks,
   onClearAllGoldEdits,
   hasManualGoldEdits,
   goldToolRequestSeq,
 }) => {
   const boardRef = useRef<HTMLDivElement>(null);
   const masksRef = useRef<{
-    front: { add: HTMLCanvasElement | null; erase: HTMLCanvasElement | null };
-    back: { add: HTMLCanvasElement | null; erase: HTMLCanvasElement | null };
+    front: {
+      goldAdd: HTMLCanvasElement | null;
+      goldErase: HTMLCanvasElement | null;
+      blackAdd: HTMLCanvasElement | null;
+      whiteAdd: HTMLCanvasElement | null;
+    };
+    back: {
+      goldAdd: HTMLCanvasElement | null;
+      goldErase: HTMLCanvasElement | null;
+      blackAdd: HTMLCanvasElement | null;
+      whiteAdd: HTMLCanvasElement | null;
+    };
   }>({
-    front: { add: null, erase: null },
-    back: { add: null, erase: null },
+    front: { goldAdd: null, goldErase: null, blackAdd: null, whiteAdd: null },
+    back: { goldAdd: null, goldErase: null, blackAdd: null, whiteAdd: null },
   });
   const displayCanvasRef = useRef<HTMLCanvasElement>(null);
   const srcImgRef = useRef<HTMLImageElement | null>(null);
@@ -90,7 +126,10 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
     onChangeActiveSide(resolved);
   };
   const [tool, setTool] = useState<Tool2D>('pan');
+  const [brushMat, setBrushMat] = useState<BrushMat>('gold');
   const [brushMm, setBrushMm] = useState(5.0);
+  const [draggingTextId, setDraggingTextId] = useState<string | null>(null);
+  const [dragTextPos, setDragTextPos] = useState<{ x: number; y: number } | null>(null);
 
   // MobileSAM interactive click-to-segment state
   const [samPoints, setSamPoints] = useState<SamPoint[]>([]);
@@ -165,7 +204,12 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
       c.height = boardH;
       return c;
     };
-    masksRef.current.front = { add: makeCanvas(), erase: makeCanvas() };
+    masksRef.current.front = {
+      goldAdd: makeCanvas(),
+      goldErase: makeCanvas(),
+      blackAdd: makeCanvas(),
+      whiteAdd: makeCanvas(),
+    };
     const disp = displayCanvasRef.current;
     if (disp) {
       disp.width = boardW;
@@ -181,7 +225,12 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
       c.height = boardH;
       return c;
     };
-    masksRef.current.back = { add: makeCanvas(), erase: makeCanvas() };
+    masksRef.current.back = {
+      goldAdd: makeCanvas(),
+      goldErase: makeCanvas(),
+      blackAdd: makeCanvas(),
+      whiteAdd: makeCanvas(),
+    };
   }, [boardW, boardH, backPath]);
 
   // Preload active side aligned source image for accurate eyedropper RGB sampling
@@ -200,8 +249,8 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
 
   const redrawOverlayPreview = (targetSide: EditSide = activeEditSide) => {
     const disp = displayCanvasRef.current;
-    const { add: addC, erase: erC } = masksRef.current[targetSide];
-    if (!disp || !addC || !erC) return;
+    const cur = masksRef.current[targetSide];
+    if (!disp || !cur.goldAdd || !cur.goldErase || !cur.blackAdd || !cur.whiteAdd) return;
     if (disp.width !== boardW || disp.height !== boardH) {
       disp.width = boardW;
       disp.height = boardH;
@@ -210,21 +259,36 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
     if (!ctx) return;
     ctx.clearRect(0, 0, disp.width, disp.height);
     ctx.save();
-    ctx.globalAlpha = 0.28;
-    ctx.drawImage(addC, 0, 0);
-    ctx.drawImage(erC, 0, 0);
+    ctx.globalAlpha = 0.24;
+    ctx.drawImage(cur.goldAdd, 0, 0);
+    ctx.drawImage(cur.goldErase, 0, 0);
+    ctx.drawImage(cur.blackAdd, 0, 0);
+    ctx.drawImage(cur.whiteAdd, 0, 0);
     ctx.restore();
   };
 
   // Refresh overlay whenever switching front/back or clearing edits
   useEffect(() => {
+    const cur = masksRef.current[activeEditSide];
     if (!hasManualGoldEdits) {
-      masksRef.current[activeEditSide].add?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
-      masksRef.current[activeEditSide].erase?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
+      cur.goldAdd?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
+      cur.goldErase?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
+      cur.blackAdd?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
+      cur.whiteAdd?.getContext('2d')?.clearRect(0, 0, boardW, boardH);
     }
     redrawOverlayPreview(activeEditSide);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasManualGoldEdits, activeEditSide, boardW, boardH]);
+
+  const exportMaskBundle = (targetSide: EditSide): SideMaskBundle => {
+    const cur = masksRef.current[targetSide];
+    return {
+      goldAdd: cur.goldAdd ? cur.goldAdd.toDataURL('image/png') : null,
+      goldErase: cur.goldErase ? cur.goldErase.toDataURL('image/png') : null,
+      blackAdd: cur.blackAdd ? cur.blackAdd.toDataURL('image/png') : null,
+      whiteAdd: cur.whiteAdd ? cur.whiteAdd.toDataURL('image/png') : null,
+    };
+  };
 
   const getLocalBoardPt = (clientX: number, clientY: number) => {
     if (!boardRef.current) return null;
@@ -235,48 +299,60 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   };
 
   const paintStrokeAt = (x: number, y: number, prev: { x: number; y: number } | null) => {
-    const { add: addC, erase: erC } = masksRef.current[activeEditSide];
-    if (!addC || !erC) return;
+    const cur = masksRef.current[activeEditSide];
+    if (!cur.goldAdd || !cur.goldErase || !cur.blackAdd || !cur.whiteAdd) return;
     const pxPerMm = boardW / Math.max(10, widthMm);
     const radiusPx = Math.max(3, (brushMm * pxPerMm) / 2);
 
-    const isAdd = tool === 'brush';
-    const targetCtx = (isAdd ? addC : erC).getContext('2d')!;
-    const oppositeCtx = (isAdd ? erC : addC).getContext('2d')!;
+    const mode: 'gold' | 'black' | 'white' | 'erase_gold' =
+      tool === 'eraser' ? 'erase_gold' : brushMat;
+    const colorMap = {
+      gold: '#E5BE4B',
+      black: '#3F3F46',
+      white: '#93C5FD',
+      erase_gold: '#F87171',
+    };
+    const targetCanvas =
+      mode === 'gold'
+        ? cur.goldAdd
+        : mode === 'black'
+          ? cur.blackAdd
+          : mode === 'white'
+            ? cur.whiteAdd
+            : cur.goldErase;
+    const others = [cur.goldAdd, cur.goldErase, cur.blackAdd, cur.whiteAdd].filter(
+      (c) => c !== targetCanvas
+    );
 
-    // Draw stroke on target mask
+    const drawPath = (ctx: CanvasRenderingContext2D) => {
+      ctx.lineWidth = radiusPx * 2;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      if (prev) {
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      } else {
+        ctx.arc(x, y, radiusPx, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    const targetCtx = targetCanvas.getContext('2d')!;
     targetCtx.save();
-    targetCtx.strokeStyle = isAdd ? '#E5BE4B' : '#F87171';
-    targetCtx.fillStyle = isAdd ? '#E5BE4B' : '#F87171';
-    targetCtx.lineWidth = radiusPx * 2;
-    targetCtx.lineCap = 'round';
-    targetCtx.lineJoin = 'round';
-    targetCtx.beginPath();
-    if (prev) {
-      targetCtx.moveTo(prev.x, prev.y);
-      targetCtx.lineTo(x, y);
-      targetCtx.stroke();
-    } else {
-      targetCtx.arc(x, y, radiusPx, 0, Math.PI * 2);
-      targetCtx.fill();
-    }
+    targetCtx.strokeStyle = colorMap[mode];
+    targetCtx.fillStyle = colorMap[mode];
+    drawPath(targetCtx);
     targetCtx.restore();
 
-    // Clear overlapping pixels from opposite mask so brush & eraser cleanly override each other
-    oppositeCtx.save();
-    oppositeCtx.globalCompositeOperation = 'destination-out';
-    oppositeCtx.lineWidth = radiusPx * 2;
-    oppositeCtx.lineCap = 'round';
-    oppositeCtx.beginPath();
-    if (prev) {
-      oppositeCtx.moveTo(prev.x, prev.y);
-      oppositeCtx.lineTo(x, y);
-      oppositeCtx.stroke();
-    } else {
-      oppositeCtx.arc(x, y, radiusPx, 0, Math.PI * 2);
-      oppositeCtx.fill();
+    for (const oc of others) {
+      const octx = oc.getContext('2d')!;
+      octx.save();
+      octx.globalCompositeOperation = 'destination-out';
+      drawPath(octx);
+      octx.restore();
     }
-    oppositeCtx.restore();
 
     redrawOverlayPreview();
   };
@@ -300,6 +376,9 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
           height_mm: heightMm,
           shape,
           corner_radius_mm: cornerRadiusMm,
+          art_scale: artScale,
+          art_offset_x: artOffsetX,
+          art_offset_y: artOffsetY,
           points: nextPts,
         }),
       });
@@ -324,16 +403,23 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
     }
   };
 
-  const applySamSelectionToGold = (mode: 'add' | 'erase') => {
+  const applySamSelectionToMaterial = (mode: 'gold' | 'black' | 'white' | 'erase_gold') => {
     const targetSide = activeEditSide;
-    const { add: addC, erase: erC } = masksRef.current[targetSide];
-    if (!samMaskB64 || !addC || !erC) return;
+    const cur = masksRef.current[targetSide];
+    if (!samMaskB64 || !cur.goldAdd || !cur.goldErase || !cur.blackAdd || !cur.whiteAdd) return;
     const maskImg = new Image();
     maskImg.onload = () => {
-      const cur = masksRef.current[targetSide];
-      if (!cur.add || !cur.erase) return;
+      const cset = masksRef.current[targetSide];
+      if (!cset.goldAdd || !cset.goldErase || !cset.blackAdd || !cset.whiteAdd) return;
 
-      // Convert grayscale mask PNG (black/white) into alpha-masked tint canvas so destination-out works!
+      const rgbMap: Record<typeof mode, [number, number, number]> = {
+        gold: [229, 190, 75],
+        black: [63, 63, 70],
+        white: [147, 197, 253],
+        erase_gold: [248, 113, 113],
+      };
+      const [cr, cg, cb] = rgbMap[mode];
+
       const tmp = document.createElement('canvas');
       tmp.width = boardW;
       tmp.height = boardH;
@@ -341,13 +427,11 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
       tctx.drawImage(maskImg, 0, 0, boardW, boardH);
       const idata = tctx.getImageData(0, 0, boardW, boardH);
       const px = idata.data;
-      const isAdd = mode === 'add';
       for (let i = 0; i < px.length; i += 4) {
-        const v = px[i];
-        if (v > 127) {
-          px[i] = isAdd ? 229 : 248;
-          px[i + 1] = isAdd ? 190 : 113;
-          px[i + 2] = isAdd ? 75 : 113;
+        if (px[i] > 127) {
+          px[i] = cr;
+          px[i + 1] = cg;
+          px[i + 2] = cb;
           px[i + 3] = 255;
         } else {
           px[i + 3] = 0;
@@ -355,25 +439,41 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
       }
       tctx.putImageData(idata, 0, 0);
 
-      const targetCtx = (isAdd ? cur.add : cur.erase).getContext('2d')!;
-      const oppositeCtx = (isAdd ? cur.erase : cur.add).getContext('2d')!;
+      const targetCanvas =
+        mode === 'gold'
+          ? cset.goldAdd
+          : mode === 'black'
+            ? cset.blackAdd
+            : mode === 'white'
+              ? cset.whiteAdd
+              : cset.goldErase;
+      const others = [cset.goldAdd, cset.goldErase, cset.blackAdd, cset.whiteAdd].filter(
+        (c) => c !== targetCanvas
+      );
 
-      targetCtx.drawImage(tmp, 0, 0);
-      oppositeCtx.save();
-      oppositeCtx.globalCompositeOperation = 'destination-out';
-      oppositeCtx.drawImage(tmp, 0, 0);
-      oppositeCtx.restore();
+      targetCanvas.getContext('2d')!.drawImage(tmp, 0, 0);
+      for (const oc of others) {
+        const octx = oc.getContext('2d')!;
+        octx.save();
+        octx.globalCompositeOperation = 'destination-out';
+        octx.drawImage(tmp, 0, 0);
+        octx.restore();
+      }
 
       redrawOverlayPreview(targetSide);
-      onCommitGoldMasks(targetSide, cur.add.toDataURL('image/png'), cur.erase.toDataURL('image/png'));
+      onCommitMasks(targetSide, exportMaskBundle(targetSide));
       setSamPoints([]);
       setSamOverlayUrl(null);
       setSamMaskB64(null);
       setSamMeta(null);
       const sideLabel = targetSide === 'front' ? '正面' : '背面';
-      toast.success(
-        isAdd ? `已将${sideLabel}选中对象转为沉金` : `已将${sideLabel}选中对象取消沉金`
-      );
+      const labelMap = {
+        gold: '沉金',
+        black: '纯黑阻焊',
+        white: '白油留线稿',
+        erase_gold: '取消沉金',
+      };
+      toast.success(`已将${sideLabel}选中区域设为「${labelMap[mode]}」`);
     };
     maskImg.src = samMaskB64;
   };
@@ -445,6 +545,16 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingTextId) {
+      const pt = getLocalBoardPt(e.clientX, e.clientY);
+      if (pt) {
+        setDragTextPos({
+          x: Math.max(0.05, Math.min(0.95, pt.normX)),
+          y: Math.max(0.05, Math.min(0.95, pt.normY)),
+        });
+      }
+      return;
+    }
     if (draggingSplit) {
       updateSplitFromClientX(e.clientX);
       return;
@@ -466,13 +576,16 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (draggingTextId && dragTextPos) {
+      onMoveTextOverlay(draggingTextId, dragTextPos.x, dragTextPos.y);
+      setDraggingTextId(null);
+      setDragTextPos(null);
+      return;
+    }
     if (paintingRef.current) {
       paintingRef.current = false;
       lastPtRef.current = null;
-      const cur = masksRef.current[activeEditSide];
-      const addB64 = cur.add ? cur.add.toDataURL('image/png') : null;
-      const eraseB64 = cur.erase ? cur.erase.toDataURL('image/png') : null;
-      onCommitGoldMasks(activeEditSide, addB64, eraseB64);
+      onCommitMasks(activeEditSide, exportMaskBundle(activeEditSide));
     }
     setDraggingPan(false);
     setDraggingSplit(false);
@@ -677,7 +790,30 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
           })}
 
           {(tool === 'brush' || tool === 'eraser') && (
-            <div className="mt-1 flex flex-col items-center gap-1 border-t border-[#2A2A32] pt-2 pb-1">
+            <div className="mt-1 flex flex-col items-center gap-1.5 border-t border-[#2A2A32] pt-2 pb-1">
+              {tool === 'brush' && (
+                <div className="flex flex-col gap-1">
+                  {(
+                    [
+                      { id: 'gold', label: '金', bg: '#D4AF37', fg: '#141416' },
+                      { id: 'black', label: '黑', bg: '#18181D', fg: '#F2F2F5' },
+                      { id: 'white', label: '白', bg: '#F4F3EE', fg: '#141416' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setBrushMat(m.id)}
+                      className={`h-6 w-7 cursor-pointer rounded text-[11px] font-medium ${
+                        brushMat === m.id ? 'ring-1 ring-white' : 'opacity-60 hover:opacity-100'
+                      }`}
+                      style={{ backgroundColor: m.bg, color: m.fg }}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              )}
               <span className="font-mono text-[10px] tabular-nums text-[#8E8E98]">
                 {brushMm.toFixed(0)}mm
               </span>
@@ -797,6 +933,28 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
                 {pt.label === 1 ? '+' : '−'}
               </span>
             ))}
+
+            {/* Draggable Custom Typography Handles */}
+            {textOverlays.map((item) => {
+              const isDrag = draggingTextId === item.id;
+              const pxX = (isDrag && dragTextPos ? dragTextPos.x : item.x_norm) * 100;
+              const pxY = (isDrag && dragTextPos ? dragTextPos.y : item.y_norm) * 100;
+              return (
+                <div
+                  key={item.id}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setDraggingTextId(item.id);
+                    setDragTextPos({ x: item.x_norm, y: item.y_norm });
+                  }}
+                  style={{ left: `${pxX}%`, top: `${pxY}%` }}
+                  title="拖拽调整文字排版位置"
+                  className="absolute z-25 -translate-x-1/2 -translate-y-1/2 cursor-move rounded border border-dashed border-amber-300/70 bg-black/45 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-amber-200 backdrop-blur-[2px] hover:border-amber-200"
+                >
+                  {item.text}
+                </div>
+              );
+            })}
           </div>
 
           {/* Precision CAD Cursor Crosshairs */}
@@ -875,19 +1033,33 @@ export const CadInspector2D: React.FC<CadInspector2DProps> = ({
                 <div className="h-4 w-px bg-[#2E2E36]" />
                 <button
                   type="button"
-                  onClick={() => applySamSelectionToGold('add')}
-                  className="flex cursor-pointer items-center gap-1 rounded-md bg-[#F2F2F5] px-2.5 py-1 font-medium text-[#141416] hover:bg-white"
+                  onClick={() => applySamSelectionToMaterial('gold')}
+                  className="flex cursor-pointer items-center gap-1 rounded-md bg-[#D4AF37] px-2.5 py-1 font-medium text-[#141416] hover:bg-[#E5C158]"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  <span>设为沉金</span>
+                  <span>沉金</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => applySamSelectionToGold('erase')}
-                  className="flex cursor-pointer items-center gap-1 rounded-md border border-[#34343D] bg-[#222228] px-2.5 py-1 text-[#F2F2F5] hover:bg-[#2C2C34]"
+                  onClick={() => applySamSelectionToMaterial('black')}
+                  className="flex cursor-pointer items-center gap-1 rounded-md border border-[#3A3A44] bg-[#141417] px-2 py-1 text-[#F2F2F5] hover:bg-[#222228]"
+                >
+                  <span>纯黑</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySamSelectionToMaterial('white')}
+                  className="flex cursor-pointer items-center gap-1 rounded-md bg-[#F2F2F5] px-2 py-1 font-medium text-[#141416] hover:bg-white"
+                >
+                  <span>白油</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySamSelectionToMaterial('erase_gold')}
+                  className="flex cursor-pointer items-center gap-1 rounded-md border border-[#34343D] bg-[#222228] px-2 py-1 text-[#F2F2F5] hover:bg-[#2C2C34]"
                 >
                   <Minus className="h-3.5 w-3.5" />
-                  <span>取消沉金</span>
+                  <span>去金</span>
                 </button>
                 <button
                   type="button"

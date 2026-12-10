@@ -10,15 +10,22 @@ import {
   X,
   Loader2,
   RotateCcw,
+  Type,
+  Plus,
+  Trash2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type {
   BoardShape,
   ComplexityReport,
   CraftPresetId,
   EditSide,
+  FocalCandidate,
   GoldStrategy,
   PaletteSwatch,
   PcbMaterial,
+  TextMaterial,
+  TextOverlayItem,
 } from '../types';
 
 interface PrepressInspectorProps {
@@ -47,6 +54,23 @@ interface PrepressInspectorProps {
   onChangeToneThresholds: (t: [number, number, number, number], commit?: boolean) => void;
   preserveLineart: boolean;
   onTogglePreserveLineart: (v: boolean) => void;
+  shadowDepth: number;
+  lineWeight: number;
+  invertBw: boolean;
+  artScale: number;
+  onChangeShadowDepth: (v: number, commit?: boolean) => void;
+  onChangeLineWeight: (v: number, commit?: boolean) => void;
+  onToggleInvertBw: (v: boolean) => void;
+  onChangeArtScale: (v: number, commit?: boolean) => void;
+  onResetFraming: () => void;
+  focalCandidates: FocalCandidate[];
+  focalLoading: boolean;
+  onDetectFocalPoints: () => void;
+  onApplyFocalCandidate: (cand: FocalCandidate, mat: 'gold' | 'black' | 'white') => void;
+  textOverlays: TextOverlayItem[];
+  onAddTextOverlay: (text: string, material: TextMaterial, vertical: boolean) => void;
+  onUpdateTextOverlay: (id: string, patch: Partial<TextOverlayItem>, commit?: boolean) => void;
+  onRemoveTextOverlay: (id: string) => void;
   widthMm: number;
   heightMm: number;
   thicknessMm: number;
@@ -134,6 +158,23 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
   onChangeToneThresholds,
   preserveLineart,
   onTogglePreserveLineart,
+  shadowDepth,
+  lineWeight,
+  invertBw,
+  artScale,
+  onChangeShadowDepth,
+  onChangeLineWeight,
+  onToggleInvertBw,
+  onChangeArtScale,
+  onResetFraming,
+  focalCandidates,
+  focalLoading,
+  onDetectFocalPoints,
+  onApplyFocalCandidate,
+  textOverlays,
+  onAddTextOverlay,
+  onUpdateTextOverlay,
+  onRemoveTextOverlay,
   widthMm,
   heightMm,
   thicknessMm,
@@ -165,6 +206,10 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
   complexity,
 }) => {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [toneTweakOpen, setToneTweakOpen] = useState(true);
+  const [textDraft, setTextDraft] = useState('');
+  const [textMatDraft, setTextMatDraft] = useState<TextMaterial>('gold');
+  const [textVertDraft, setTextVertDraft] = useState(false);
 
   const overCoupon = widthMm > 100 || heightMm > 100;
   const showBusyWarning =
@@ -615,7 +660,7 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
 
               {hasManualGoldEdits && (
                 <div className="flex items-center justify-between rounded-md bg-[#141417] px-2.5 py-1.5 text-[12px] text-[#A1A1AA]">
-                  <span>已叠加 2D 选物/手绘沉金</span>
+                  <span>已叠加本面三材质选物/手绘</span>
                   <button
                     type="button"
                     onClick={onClearManualGoldEdits}
@@ -625,6 +670,304 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
                   </button>
                 </div>
               )}
+
+              {/* AI Grounded-SAM Focal Point Discovery */}
+              <div className="rounded-lg border border-[#2A2A32] bg-[#141417] p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#D4D4DC]">
+                    <Sparkles className="h-3.5 w-3.5 text-[#E5BE4B]" />
+                    <span>AI 吸睛点识别</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={focalLoading}
+                    onClick={onDetectFocalPoints}
+                    className="flex cursor-pointer items-center gap-1 rounded-md border border-[#34343D] bg-[#202026] px-2 py-1 text-[11px] text-[#F2F2F5] hover:bg-[#2A2A32] disabled:opacity-50"
+                  >
+                    {focalLoading ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Wand2 className="h-3 w-3" />
+                    )}
+                    <span>{focalLoading ? '分析中…' : '识别本面'}</span>
+                  </button>
+                </div>
+                {focalCandidates.length > 0 && (
+                  <div className="mt-2 space-y-1.5">
+                    {focalCandidates.map((c) => (
+                      <div
+                        key={c.id}
+                        className="flex items-center justify-between gap-2 rounded-md bg-[#1A1A20] px-2 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-[#F2F2F5]">{c.label}</div>
+                          <div className="truncate text-[10px] text-[#8E8E98]">
+                            {(c.coverage_ratio * 100).toFixed(1)}% · {c.reason}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => onApplyFocalCandidate(c, 'gold')}
+                            className="cursor-pointer rounded bg-[#D4AF37] px-2 py-0.5 font-medium text-[#141416] hover:bg-[#E5C158]"
+                          >
+                            镀金
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onApplyFocalCandidate(c, 'white')}
+                            title="改白油留线稿"
+                            className="cursor-pointer rounded border border-[#34343D] px-1.5 py-0.5 text-[#D4D4DC] hover:bg-[#282830]"
+                          >
+                            白
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Base B&W Engraving + Framing Freedom Controls (Rescue crushed skirts!) */}
+              <div className="rounded-lg border border-[#2A2A32] bg-[#141417] p-2.5">
+                <button
+                  type="button"
+                  onClick={() => setToneTweakOpen((v) => !v)}
+                  className="flex w-full cursor-pointer items-center justify-between text-[12px] font-medium text-[#D4D4DC]"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-[#8E8E98]" />
+                    <span>底稿明暗 · 线宽 · 构图</span>
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-[#8E8E98] transition-transform ${
+                      toneTweakOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {toneTweakOpen && (
+                  <div className="mt-2.5 space-y-2.5">
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px]">
+                        <span className="text-[#A1A1AA]">暗部压黑（0=纯线稿不糊）</span>
+                        <span className="font-mono tabular-nums text-[#F2F2F5]">{shadowDepth}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={115}
+                        step={2}
+                        value={shadowDepth}
+                        onChange={(e) => onChangeShadowDepth(Number(e.target.value), false)}
+                        onPointerUp={() => onChangeShadowDepth(shadowDepth, true)}
+                        onKeyUp={() => onChangeShadowDepth(shadowDepth, true)}
+                        className="studio-range w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 flex justify-between text-[11px]">
+                        <span className="text-[#A1A1AA]">线条粗细</span>
+                        <span className="font-mono tabular-nums text-[#F2F2F5]">
+                          {lineWeight.toFixed(1)}×
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.7}
+                        max={1.8}
+                        step={0.1}
+                        value={lineWeight}
+                        onChange={(e) => onChangeLineWeight(Number(e.target.value), false)}
+                        onPointerUp={() => onChangeLineWeight(lineWeight, true)}
+                        onKeyUp={() => onChangeLineWeight(lineWeight, true)}
+                        className="studio-range w-full"
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between text-[11px]">
+                        <span className="text-[#A1A1AA]">画稿缩放</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-[#F2F2F5]">
+                            {Math.round(artScale * 100)}%
+                          </span>
+                          {Math.abs(artScale - 1.0) > 0.02 && (
+                            <button
+                              type="button"
+                              onClick={onResetFraming}
+                              className="cursor-pointer text-[10px] text-[#A1A1AA] underline"
+                            >
+                              重置
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.7}
+                        max={1.45}
+                        step={0.05}
+                        value={artScale}
+                        onChange={(e) => onChangeArtScale(Number(e.target.value), false)}
+                        onPointerUp={() => onChangeArtScale(artScale, true)}
+                        onKeyUp={() => onChangeArtScale(artScale, true)}
+                        className="studio-range w-full"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between pt-0.5 text-[12px]">
+                      <span className="text-[#A1A1AA]">黑白反相（黑底白线）</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={invertBw}
+                        onClick={() => onToggleInvertBw(!invertBw)}
+                        className={`relative h-5 w-9 cursor-pointer rounded-full transition-colors ${
+                          invertBw ? 'bg-[#F2F2F5]' : 'bg-[#32323A]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
+                            invertBw ? 'translate-x-4 bg-[#141416]' : 'translate-x-0 bg-[#8E8E98]'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Draggable Custom Typography Layer (Gold / White / Black) */}
+              <div className="space-y-2 rounded-lg border border-[#2A2A32] bg-[#141417] p-2.5">
+                <div className="flex items-center justify-between text-[12px] font-medium text-[#D4D4DC]">
+                  <span className="flex items-center gap-1.5">
+                    <Type className="h-3.5 w-3.5 text-[#8E8E98]" />
+                    <span>自由文字排版（2D 可拖拽）</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={textDraft}
+                    onChange={(e) => setTextDraft(e.target.value)}
+                    placeholder="输入编号 / 英文 / 角色名…"
+                    className="min-w-0 flex-1 rounded-md border border-[#2F2F37] bg-[#121214] px-2 py-1 text-[12px] text-[#F2F2F5] placeholder-[#52525B] focus:border-[#52525E] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = textDraft.trim();
+                      if (!t) return;
+                      onAddTextOverlay(t, textMatDraft, textVertDraft);
+                      setTextDraft('');
+                    }}
+                    className="flex cursor-pointer items-center gap-1 rounded-md bg-[#F2F2F5] px-2.5 py-1 text-[12px] font-medium text-[#141416] hover:bg-white"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>加字</span>
+                  </button>
+                </div>
+                <div className="flex items-center justify-between text-[11px]">
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'gold', label: '沉金' },
+                        { id: 'white', label: '白油' },
+                        { id: 'black', label: '黑油' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setTextMatDraft(m.id)}
+                        className={`cursor-pointer rounded px-1.5 py-0.5 ${
+                          textMatDraft === m.id
+                            ? 'bg-[#2C2C34] font-medium text-[#F2F2F5]'
+                            : 'text-[#8E8E98] hover:text-[#D4D4DC]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-1 text-[#A1A1AA]">
+                    <input
+                      type="checkbox"
+                      checked={textVertDraft}
+                      onChange={(e) => setTextVertDraft(e.target.checked)}
+                      className="accent-[#F2F2F5]"
+                    />
+                    <span>竖排</span>
+                  </label>
+                </div>
+
+                {textOverlays.length > 0 && (
+                  <div className="space-y-1.5 border-t border-[#26262B] pt-2">
+                    {textOverlays.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 rounded-md bg-[#1A1A20] px-2 py-1 text-[11px]"
+                      >
+                        <span className="truncate font-mono text-[#F2F2F5]">{item.text}</span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <input
+                            type="range"
+                            min={3}
+                            max={18}
+                            step={0.5}
+                            value={item.font_size_mm}
+                            title={`字号 ${item.font_size_mm}mm`}
+                            onChange={(e) =>
+                              onUpdateTextOverlay(
+                                item.id,
+                                { font_size_mm: Number(e.target.value) },
+                                false
+                              )
+                            }
+                            onPointerUp={() =>
+                              onUpdateTextOverlay(
+                                item.id,
+                                { font_size_mm: item.font_size_mm },
+                                true
+                              )
+                            }
+                            className="studio-range w-14"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateTextOverlay(
+                                item.id,
+                                {
+                                  material:
+                                    item.material === 'gold'
+                                      ? 'white'
+                                      : item.material === 'white'
+                                        ? 'black'
+                                        : 'gold',
+                                },
+                                true
+                              )
+                            }
+                            className="cursor-pointer rounded border border-[#34343D] px-1.5 py-0.5 text-[10px] text-[#D4D4DC]"
+                          >
+                            {item.material === 'gold'
+                              ? '金'
+                              : item.material === 'white'
+                                ? '白'
+                                : '黑'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveTextOverlay(item.id)}
+                            className="cursor-pointer p-0.5 text-[#8E8E98] hover:text-rose-300"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

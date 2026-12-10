@@ -37,17 +37,52 @@ export interface SamPoint {
   label: 1 | 0;
 }
 
+export type TextMaterial = 'gold' | 'white' | 'black';
+
+export interface TextOverlayItem {
+  id: string;
+  text: string;
+  x_norm: number;
+  y_norm: number;
+  font_size_mm: number;
+  vertical: boolean;
+  material: TextMaterial;
+}
+
+export interface FocalCandidate {
+  id: string;
+  label: string;
+  category: string;
+  reason: string;
+  x_norm: number;
+  y_norm: number;
+  coverage_ratio: number;
+  recommended: boolean;
+  backend: string;
+  mask_b64: string;
+  overlay_b64: string;
+}
+
 export interface SideGoldConfig {
   goldStrategy: GoldStrategy;
   goldTargetRgb: [number, number, number] | null;
   goldTolerance: number;
   goldAddMaskB64: string | null;
   goldEraseMaskB64: string | null;
+  blackAddMaskB64: string | null;
+  whiteAddMaskB64: string | null;
   paletteK: number;
   paletteSwatches: PaletteSwatch[];
   paletteMap: PcbMaterial[];
   toneThresholds: [number, number, number, number];
   preserveLineart: boolean;
+  shadowDepth: number;
+  lineWeight: number;
+  invertBw: boolean;
+  artScale: number;
+  artOffsetX: number;
+  artOffsetY: number;
+  textOverlays: TextOverlayItem[];
 }
 
 export interface LayerUrls {

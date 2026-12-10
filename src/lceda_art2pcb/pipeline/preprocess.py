@@ -192,24 +192,53 @@ def _fit_image_to_canvas(
     pad_top_px: int,
     pad_side_px: int,
     fit_mode: str,
+    *,
+    art_scale: float = 1.0,
+    art_offset_x: float = 0.0,
+    art_offset_y: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Place source RGB + subject mask onto target physical pixel canvas."""
+    """Place source RGB + subject mask onto target physical pixel canvas with optional framing."""
     rgb_src = np.asarray(pil_img.convert("RGB"))
     src_h, src_w = rgb_src.shape[:2]
+    eff_scale = max(0.55, min(1.8, float(art_scale)))
 
     if fit_mode == "cover":
-        scale = max(width_px / src_w, height_px / src_h)
+        base_scale = max(width_px / src_w, height_px / src_h)
+        scale = base_scale * eff_scale
         new_w = max(1, int(round(src_w * scale)))
         new_h = max(1, int(round(src_h * scale)))
         interp = cv2.INTER_LANCZOS4 if scale > 1.0 else cv2.INTER_AREA
         resized_rgb = cv2.resize(rgb_src, (new_w, new_h), interpolation=interp)
         resized_mask = cv2.resize(subject_alpha, (new_w, new_h), interpolation=cv2.INTER_NEAREST)
-        x0 = (new_w - width_px) // 2
-        y0 = (new_h - height_px) // 2
-        return (
-            resized_rgb[y0 : y0 + height_px, x0 : x0 + width_px].copy(),
-            resized_mask[y0 : y0 + height_px, x0 : x0 + width_px].copy(),
+
+        # Sample border median color so zooming out fills margins seamlessly
+        border_px = np.concatenate(
+            [rgb_src[0, :], rgb_src[-1, :], rgb_src[:, 0], rgb_src[:, -1]], axis=0
         )
+        bg_fill = np.median(border_px, axis=0).astype(np.uint8)
+        canvas_rgb = np.empty((height_px, width_px, 3), dtype=np.uint8)
+        canvas_rgb[:, :] = bg_fill
+        canvas_mask = np.zeros((height_px, width_px), dtype=np.uint8)
+
+        dx_px = int(round(float(art_offset_x) * width_px))
+        dy_px = int(round(float(art_offset_y) * height_px))
+        dst_x0 = (width_px - new_w) // 2 + dx_px
+        dst_y0 = (height_px - new_h) // 2 + dy_px
+
+        src_x0 = max(0, -dst_x0)
+        src_y0 = max(0, -dst_y0)
+        out_x0 = max(0, dst_x0)
+        out_y0 = max(0, dst_y0)
+        copy_w = min(new_w - src_x0, width_px - out_x0)
+        copy_h = min(new_h - src_y0, height_px - out_y0)
+        if copy_w > 0 and copy_h > 0:
+            canvas_rgb[out_y0 : out_y0 + copy_h, out_x0 : out_x0 + copy_w] = resized_rgb[
+                src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
+            ]
+            canvas_mask[out_y0 : out_y0 + copy_h, out_x0 : out_x0 + copy_w] = resized_mask[
+                src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
+            ]
+        return canvas_rgb, canvas_mask
 
     # "contain" mode: crop tightly to the AI cutout subject bbox so the keychain fills the board!
     ys, xs = np.where(subject_alpha > 0)
@@ -245,6 +274,9 @@ def prepare_artwork(
     *,
     ppmm: float = DEFAULT_PPMM,
     contour_pad_mm: float = 2.2,
+    art_scale: float = 1.0,
+    art_offset_x: float = 0.0,
+    art_offset_y: float = 0.0,
 ) -> PreparedArtwork:
     """Load an image and produce aligned high-res physical canvas + closed board outline."""
     path = Path(image_path)
@@ -269,6 +301,9 @@ def prepare_artwork(
             pad_top_px=0,
             pad_side_px=0,
             fit_mode="cover",
+            art_scale=art_scale,
+            art_offset_x=art_offset_x,
+            art_offset_y=art_offset_y,
         )
         board_poly = _make_rounded_rect_mm(board.width_mm, board.height_mm, board.corner_radius_mm)
     else:

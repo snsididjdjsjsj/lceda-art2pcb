@@ -1,5 +1,6 @@
 """Core offline PCB artwork processing pipeline."""
 
+from .focal_detector import FocalCandidate, detect_grounded_focal_points
 from .layer_split import CraftMasks, DfmCleanupStats, split_craft_layers
 from .palette_quantizer import (
     DEFAULT_TONE_THRESHOLDS,
@@ -24,6 +25,7 @@ __all__ = [
     "DEFAULT_TONE_THRESHOLDS",
     "DfmCleanupStats",
     "EdaPolygonPath",
+    "FocalCandidate",
     "InputComplexityReport",
     "PaletteAnalysis",
     "PaletteSwatch",
@@ -32,6 +34,7 @@ __all__ = [
     "SegmentResult",
     "analyze_image_complexity",
     "audit_artwork_quality",
+    "detect_grounded_focal_points",
     "extract_dominant_palette",
     "prepare_artwork",
     "render_physical_preview",

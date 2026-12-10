@@ -22,10 +22,10 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from skimage.filters import apply_hysteresis_threshold
 
-from lceda_art2pcb.domain.models import CraftPresetId, GoldStrategy
+from lceda_art2pcb.domain.models import CraftPresetId, GoldStrategy, TextOverlayItem
 from lceda_art2pcb.pipeline.preprocess import (
     PreparedArtwork,
     _extract_subject_alpha,
@@ -566,7 +566,11 @@ def _extract_dark_field_typography(
             x, y, bw, bh, _ = c_stats[cid]
             if max(bw, bh) < min_glyph_dim_px:
                 continue
-            if x <= 2 or y <= 2 or (x + bw) >= w - 2 or (y + bh) >= h - 2:
+            # Reject board-edge / bottom leg-gap pockets (never genuine enclosed typography!)
+            if x <= 4 or y <= 4 or (x + bw) >= w - 4 or (y + bh) >= int(h * 0.93):
+                continue
+            # Reject giant amorphous cavities (e.g. gap between skirt and tail) that aren't text
+            if area > int(total_safe * 0.024) and (area / max(1, bw * bh)) > 0.52:
                 continue
 
             comp_roi = (c_labels[y : y + bh, x : x + bw] == cid).astype(np.uint8) * 255
@@ -825,6 +829,9 @@ def _split_black_gold_enig(
     art: PreparedArtwork,
     safe_mask: np.ndarray,
     min_feature_mm: float,
+    *,
+    shadow_depth: int = 68,
+    line_weight: float = 1.0,
 ) -> CraftMasks:
     """Dispatch black-gold ENIG splitting across 3-tone master, B&W woodcut, or color fallback."""
     if _detect_tritone_pcb_art(art.rgb, safe_mask):
@@ -835,6 +842,14 @@ def _split_black_gold_enig(
     total_safe = max(1, int(np.count_nonzero(safe_mask)))
 
     neural_ink, strong_ink, lineart_backend = _get_cached_neural_lineart(art.rgb, art.ppmm)
+    # Apply user line_weight control (0.6 = ultra-fine, 1.0 = default, 1.4..2.0 = bold engraving)
+    if line_weight <= 0.82:
+        neural_ink = strong_ink.copy()
+    elif line_weight >= 1.25:
+        k_lw = 3 if line_weight < 1.65 else 5
+        neural_ink = cv2.dilate(
+            neural_ink, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_lw, k_lw))
+        )
     subject_mask = _get_cached_subject_mask(art.rgb)
 
     smooth = cv2.bilateralFilter(art.rgb, d=5, sigmaColor=28, sigmaSpace=18)
@@ -843,17 +858,22 @@ def _split_black_gold_enig(
     sat = hsv[:, :, 1].astype(np.float32) / 255.0
     val = hsv[:, :, 2]
 
-    deep_dark = (
-        ((l_chan <= 104) | (val <= 102)) & ~((sat >= 0.55) & (val >= 145))
-    ).astype(np.uint8) * 255
-    k_sh = max(3, int(round(0.16 * art.ppmm)) | 1)
-    deep_dark = cv2.morphologyEx(
-        deep_dark, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sh, k_sh))
-    )
-    deep_dark = cv2.morphologyEx(
-        deep_dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sh, k_sh))
-    )
-    deep_dark = cv2.bitwise_and(deep_dark, safe_mask)
+    eff_shadow = max(0, min(120, int(shadow_depth)))
+    if eff_shadow <= 4:
+        deep_dark = np.zeros_like(safe_mask)
+    else:
+        deep_dark = (
+            ((l_chan <= eff_shadow) | (val <= max(12, eff_shadow - 4)))
+            & ~((sat >= 0.55) & (val >= 145))
+        ).astype(np.uint8) * 255
+        k_sh = max(3, int(round(0.16 * art.ppmm)) | 1)
+        deep_dark = cv2.morphologyEx(
+            deep_dark, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sh, k_sh))
+        )
+        deep_dark = cv2.morphologyEx(
+            deep_dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sh, k_sh))
+        )
+        deep_dark = cv2.bitwise_and(deep_dark, safe_mask)
 
     dark_cavity_zone, dark_field_gold, dark_field_white = _extract_dark_field_typography(
         art.rgb,
@@ -866,7 +886,13 @@ def _split_black_gold_enig(
     )
 
     neural_ink_clean = cv2.bitwise_and(neural_ink, cv2.bitwise_not(dark_cavity_zone))
-    char_shadows = _extract_cel_cast_shadows(art.rgb, subject_mask, deep_dark, safe_mask, art.ppmm)
+    # Only engage cast cel-shadows when user asks for heavy shadows (>= 82); prevents muddy skirts!
+    if eff_shadow >= 82:
+        char_shadows = _extract_cel_cast_shadows(
+            art.rgb, subject_mask, deep_dark, safe_mask, art.ppmm
+        )
+    else:
+        char_shadows = np.zeros_like(safe_mask)
 
     dark_text_union = cv2.bitwise_or(dark_field_gold, dark_field_white)
     solid_dark_blocks = cv2.bitwise_or(deep_dark, char_shadows)
@@ -1454,6 +1480,143 @@ def _split_palette_or_five_tone(
     )
 
 
+def _load_bold_cjk_font(size_px: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Load crisp system CJK/Latin bold TrueType font for physical PCB typography."""
+    candidates = [
+        "C:/Windows/Fonts/msyhbd.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                return ImageFont.truetype(path, size=max(10, int(size_px)))
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _apply_tri_material_and_text_layers(
+    art: PreparedArtwork,
+    masks: CraftMasks,
+    safe_mask: np.ndarray,
+    *,
+    min_feature_mm: float,
+    invert_bw: bool = False,
+    black_add_mask: np.ndarray | None = None,
+    white_add_mask: np.ndarray | None = None,
+    text_overlays: list[TextOverlayItem] | None = None,
+) -> CraftMasks:
+    """Apply B&W inversion, tri-material manual masks (black/white), and draggable typography."""
+    h, w = safe_mask.shape
+    total_safe = max(1, int(np.count_nonzero(safe_mask)))
+    copper = masks.copper_mask.copy()
+    solder_open = masks.solder_mask_open.copy()
+    silk = masks.silkscreen_mask.copy()
+
+    if invert_bw:
+        # Swap matte-black & white silkscreen cleanly while preserving ENIG gold openings untouched!
+        non_open = cv2.bitwise_and(safe_mask, cv2.bitwise_not(solder_open))
+        silk = cv2.bitwise_and(non_open, cv2.bitwise_not(silk))
+
+    # Tri-material manual override: force selected regions to pure matte black solder mask
+    if black_add_mask is not None and np.any(black_add_mask > 0):
+        blk_r = cv2.resize(black_add_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        blk_bin = ((blk_r > 127) & (safe_mask > 0)).astype(np.uint8) * 255
+        solder_open = cv2.bitwise_and(solder_open, cv2.bitwise_not(blk_bin))
+        silk = cv2.bitwise_and(silk, cv2.bitwise_not(blk_bin))
+
+    # Tri-material manual override: rescue dark regions into white silkscreen (keeping crisp ink!)
+    if white_add_mask is not None and np.any(white_add_mask > 0):
+        wht_r = cv2.resize(white_add_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+        wht_bin = ((wht_r > 127) & (safe_mask > 0)).astype(np.uint8) * 255
+        neural_ink, _, _ = _get_cached_neural_lineart(art.rgb, art.ppmm)
+        wht_ink_aware = cv2.bitwise_and(wht_bin, cv2.bitwise_not(neural_ink))
+        eff_wht = (
+            wht_ink_aware
+            if int(np.count_nonzero(wht_ink_aware)) >= int(np.count_nonzero(wht_bin)) * 0.20
+            else wht_bin
+        )
+        solder_open = cv2.bitwise_and(solder_open, cv2.bitwise_not(eff_wht))
+        silk = cv2.bitwise_or(silk, eff_wht)
+        copper = cv2.bitwise_or(copper, eff_wht)
+
+    # Render draggable custom typography / badge overlays natively onto physical PCB layers!
+    if text_overlays:
+        for item in text_overlays:
+            txt = item.text.strip()
+            if not txt:
+                continue
+            font_px = max(12, int(round(item.font_size_mm * art.ppmm)))
+            font = _load_bold_cjk_font(font_px)
+            canvas = Image.new("L", (w, h), 0)
+            draw = ImageDraw.Draw(canvas)
+            cx = int(round(item.x_norm * w))
+            cy = int(round(item.y_norm * h))
+
+            if item.vertical:
+                chars = list(txt)
+                line_h = int(round(font_px * 1.12))
+                total_h = line_h * len(chars)
+                start_y = cy - total_h // 2
+                for idx, ch in enumerate(chars):
+                    bbox = draw.textbbox((0, 0), ch, font=font)
+                    cw = bbox[2] - bbox[0]
+                    ch_h = bbox[3] - bbox[1]
+                    draw.text(
+                        (cx - cw // 2, start_y + idx * line_h + (line_h - ch_h) // 2 - bbox[1]),
+                        ch,
+                        fill=255,
+                        font=font,
+                    )
+            else:
+                bbox = draw.textbbox((0, 0), txt, font=font)
+                tw = bbox[2] - bbox[0]
+                th = bbox[3] - bbox[1]
+                draw.text(
+                    (cx - tw // 2 - bbox[0], cy - th // 2 - bbox[1]), txt, fill=255, font=font
+                )
+
+            txt_bin = (np.asarray(canvas) >= 120).astype(np.uint8) * 255
+            txt_mask = cv2.bitwise_and(txt_bin, safe_mask)
+            if not np.any(txt_mask > 0):
+                continue
+
+            # Subtle dark breathing halo around gold/white text so it stays razor-readable
+            halo_k = max(3, int(round(0.35 * art.ppmm)) | 1)
+            halo = cv2.dilate(
+                txt_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (halo_k, halo_k))
+            )
+            if item.material == "gold":
+                silk = cv2.bitwise_and(silk, cv2.bitwise_not(halo))
+                solder_open = cv2.bitwise_or(solder_open, txt_mask)
+                copper = cv2.bitwise_or(copper, txt_mask)
+            elif item.material == "white":
+                solder_open = cv2.bitwise_and(solder_open, cv2.bitwise_not(halo))
+                silk = cv2.bitwise_or(silk, txt_mask)
+                copper = cv2.bitwise_or(copper, txt_mask)
+            else:
+                solder_open = cv2.bitwise_and(solder_open, cv2.bitwise_not(txt_mask))
+                silk = cv2.bitwise_and(silk, cv2.bitwise_not(txt_mask))
+
+    silk = cv2.bitwise_and(silk, cv2.bitwise_not(solder_open))
+    min_dust = max(4, int(round((min_feature_mm * art.ppmm) ** 2 * 0.25)))
+    silk, _ = _remove_small_components(silk, min_dust)
+
+    masks.copper_mask = copper
+    masks.solder_mask_open = solder_open
+    masks.silkscreen_mask = silk
+    exposed_gold = cv2.bitwise_and(copper, solder_open)
+    masks.dfm_stats.gold_ratio = round(float(np.count_nonzero(exposed_gold)) / total_safe, 4)
+    masks.dfm_stats.white_ratio = round(float(np.count_nonzero(silk)) / total_safe, 4)
+    masks.dfm_stats.black_ratio = round(
+        max(0.0, 1.0 - masks.dfm_stats.gold_ratio - masks.dfm_stats.white_ratio), 4
+    )
+    return masks
+
+
 def split_craft_layers(
     art: PreparedArtwork,
     preset_id: CraftPresetId,
@@ -1464,18 +1627,24 @@ def split_craft_layers(
     gold_tolerance: float = 28.0,
     gold_add_mask: np.ndarray | None = None,
     gold_erase_mask: np.ndarray | None = None,
+    black_add_mask: np.ndarray | None = None,
+    white_add_mask: np.ndarray | None = None,
     palette_k: int = 7,
     palette_map: list[str] | None = None,
     tone_thresholds: list[int] | None = None,
     preserve_lineart: bool = True,
+    shadow_depth: int = 68,
+    line_weight: float = 1.0,
+    invert_bw: bool = False,
+    text_overlays: list[TextOverlayItem] | None = None,
 ) -> CraftMasks:
-    """Dispatch artwork to the selected v6 physical-DFM PCB layer-splitting engine."""
+    """Dispatch artwork to the selected v7 physical-DFM PCB layer-splitting engine."""
     safe_mask = _rasterize_polygon(
         art.safe_copper_polygon_mm, art.width_px, art.height_px, art.ppmm
     )
     if preset_id == CraftPresetId.BLACK_GOLD_ENIG:
         if gold_strategy in (GoldStrategy.PALETTE_MAP, GoldStrategy.TONE_5_LEVEL):
-            return _split_palette_or_five_tone(
+            out = _split_palette_or_five_tone(
                 art,
                 safe_mask,
                 gold_strategy=gold_strategy,
@@ -1487,26 +1656,47 @@ def split_craft_layers(
                 gold_add_mask=gold_add_mask,
                 gold_erase_mask=gold_erase_mask,
             )
-        base = _split_black_gold_enig(art, safe_mask, min_feature_mm)
-        has_custom = (
-            gold_strategy != GoldStrategy.AUTO_GOLD
-            or gold_target_rgb is not None
-            or gold_add_mask is not None
-            or gold_erase_mask is not None
-        )
-        if has_custom:
-            return _apply_gold_strategy_and_overrides(
+        else:
+            base = _split_black_gold_enig(
                 art,
-                base,
+                safe_mask,
+                min_feature_mm,
+                shadow_depth=shadow_depth,
+                line_weight=line_weight,
+            )
+            has_custom = (
+                gold_strategy != GoldStrategy.AUTO_GOLD
+                or gold_target_rgb is not None
+                or gold_add_mask is not None
+                or gold_erase_mask is not None
+            )
+            out = (
+                _apply_gold_strategy_and_overrides(
+                    art,
+                    base,
+                    safe_mask,
+                    min_feature_mm=min_feature_mm,
+                    gold_strategy=gold_strategy,
+                    gold_target_rgb=gold_target_rgb,
+                    gold_tolerance=gold_tolerance,
+                    gold_add_mask=gold_add_mask,
+                    gold_erase_mask=gold_erase_mask,
+                )
+                if has_custom
+                else base
+            )
+        if invert_bw or black_add_mask is not None or white_add_mask is not None or text_overlays:
+            out = _apply_tri_material_and_text_layers(
+                art,
+                out,
                 safe_mask,
                 min_feature_mm=min_feature_mm,
-                gold_strategy=gold_strategy,
-                gold_target_rgb=gold_target_rgb,
-                gold_tolerance=gold_tolerance,
-                gold_add_mask=gold_add_mask,
-                gold_erase_mask=gold_erase_mask,
+                invert_bw=invert_bw,
+                black_add_mask=black_add_mask,
+                white_add_mask=white_add_mask,
+                text_overlays=text_overlays,
             )
-        return base
+        return out
     if preset_id == CraftPresetId.HALFTONE_RETRO:
         return _split_halftone_retro(art, safe_mask, min_feature_mm)
     if preset_id == CraftPresetId.WHITE_COLOR_SILK:
