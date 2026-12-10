@@ -5,8 +5,8 @@ import type { CraftPresetId, DemoItem, HistorySnapshot } from '../types';
 
 interface AssetHistoryRailProps {
   demos: Record<string, DemoItem>;
-  activePreset: CraftPresetId;
-  onSelectDemo: (id: CraftPresetId) => void;
+  activeDemoId: string;
+  onSelectDemo: (id: string) => void;
   frontThumb: string | undefined;
   backThumb: string | undefined;
   frontLabel: string;
@@ -17,7 +17,9 @@ interface AssetHistoryRailProps {
   onSelectSnapshot: (snap: HistorySnapshot) => void;
 }
 
-const DEMO_ORDER: CraftPresetId[] = [
+const DEMO_ORDER: string[] = [
+  'endfield_vertical',
+  'endfield_horizontal',
   'black_gold_enig',
   'white_color_silk',
   'cyber_translucent',
@@ -26,7 +28,7 @@ const DEMO_ORDER: CraftPresetId[] = [
 
 export const AssetHistoryRail: React.FC<AssetHistoryRailProps> = ({
   demos,
-  activePreset,
+  activeDemoId,
   onSelectDemo,
   frontThumb,
   backThumb,
@@ -188,7 +190,7 @@ export const AssetHistoryRail: React.FC<AssetHistoryRailProps> = ({
                 {DEMO_ORDER.map((id) => {
                   const d = demos[id];
                   if (!d) return null;
-                  const active = activePreset === id;
+                  const active = activeDemoId === id;
                   return (
                     <button
                       key={id}

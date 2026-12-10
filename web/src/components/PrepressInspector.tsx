@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { RefreshCw, AlertTriangle, ChevronDown } from 'lucide-react';
-import type { BoardShape, CraftPresetId } from '../types';
+import { RefreshCw, AlertTriangle, ChevronDown, ArrowLeftRight, Sparkles } from 'lucide-react';
+import type { BoardShape, ComplexityReport, CraftPresetId } from '../types';
 
 interface PrepressInspectorProps {
   presetId: CraftPresetId;
@@ -27,10 +27,14 @@ interface PrepressInspectorProps {
   onChangeBackLabel: (v: string) => void;
   onToggleOrderId: () => void;
   onAutoFixCoupon: () => void;
+  onSwapOrientation: () => void;
   onApplyPreview: () => void;
+  onJumpToAiWorkflow: () => void;
+  onSwitchToColorSilk: () => void;
   isRendering: boolean;
   dirty: boolean;
   auditScore: number;
+  complexity: ComplexityReport | null;
 }
 
 const CRAFTS: { id: CraftPresetId; label: string; dot: string }[] = [
@@ -66,15 +70,20 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
   onChangeBackLabel,
   onToggleOrderId,
   onAutoFixCoupon,
+  onSwapOrientation,
   onApplyPreview,
+  onJumpToAiWorkflow,
+  onSwitchToColorSilk,
   isRendering,
   dirty,
   auditScore,
+  complexity,
 }) => {
-  // Progressive Disclosure: advanced mechanical & DFM tuning starts neatly folded!
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const overCoupon = widthMm > 100 || heightMm > 100;
+  const showBusyWarning =
+    Boolean(complexity?.recommend_ai_stylize) && presetId === 'black_gold_enig';
 
   return (
     <aside className="flex h-full w-full flex-col bg-[#18181B] select-none">
@@ -88,6 +97,44 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
 
       {/* Clean, breathing inspector body */}
       <div className="flex-1 divide-y divide-[#26262B] overflow-y-auto">
+        {/* Smart Complex-Artwork Guard Banner (only when needed!) */}
+        <AnimatePresence>
+          {showBusyWarning && complexity && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              className="overflow-hidden"
+            >
+              <div className="bg-amber-500/10 p-4 text-[13px] text-amber-100">
+                <div className="flex items-center gap-2 font-medium text-amber-300">
+                  <Sparkles className="h-4 w-4 shrink-0" />
+                  <span>原图纹理较繁碎（复杂度 {complexity.complexity_score.toFixed(0)}）</span>
+                </div>
+                <p className="mt-1.5 text-[12px] leading-relaxed text-amber-200/85">
+                  直接纯算法转黑金易出现碎点或误镀金，建议优先走 AI 三色版画减法重绘，或改用白油全彩丝印完整保留画面。
+                </p>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onSwitchToColorSilk}
+                    className="cursor-pointer rounded-md bg-amber-400 px-2.5 py-1.5 text-[12px] font-medium text-[#141416] hover:bg-amber-300"
+                  >
+                    改用白油彩印
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onJumpToAiWorkflow}
+                    className="cursor-pointer rounded-md border border-amber-400/40 bg-amber-500/15 px-2.5 py-1.5 text-[12px] font-medium text-amber-200 hover:bg-amber-500/25"
+                  >
+                    AI 工艺重绘
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* 1. Craft Selector */}
         <div className="p-5">
           <div className="mb-3 text-[12px] font-medium text-[#8E8E98]">表面工艺</div>
@@ -115,12 +162,25 @@ export const PrepressInspector: React.FC<PrepressInspectorProps> = ({
         {/* 2. Dimensions */}
         <div className="space-y-4 p-5">
           <div className="flex items-center justify-between">
-            <span className="text-[12px] font-medium text-[#8E8E98]">板幅尺寸 (mm)</span>
-            <span
-              className={`text-[12px] ${overCoupon ? 'text-amber-400' : 'text-emerald-400'}`}
-            >
-              {overCoupon ? '超免费券红线' : '免费券合规'}
+            <span className="text-[12px] font-medium text-[#8E8E98]">
+              板幅尺寸 ({widthMm < heightMm ? '竖版' : widthMm > heightMm ? '横版' : '方形'})
             </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onSwapOrientation}
+                title="一键横竖互换 (W ↔ H)"
+                className="flex cursor-pointer items-center gap-1 rounded border border-[#2F2F37] bg-[#141417] px-2 py-0.5 text-[12px] text-[#A1A1AA] hover:border-[#4A4A55] hover:text-[#F2F2F5]"
+              >
+                <ArrowLeftRight className="h-3 w-3" />
+                <span>横竖互换</span>
+              </button>
+              <span
+                className={`text-[12px] ${overCoupon ? 'text-amber-400' : 'text-emerald-400'}`}
+              >
+                {overCoupon ? '超红线' : '合规'}
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">

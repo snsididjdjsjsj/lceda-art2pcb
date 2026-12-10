@@ -22,6 +22,7 @@ import { BuildDrawer } from './components/BuildDrawer';
 import type {
   BoardShape,
   BuildResponse,
+  ComplexityReport,
   CraftPresetId,
   DemoItem,
   GeometrySummary,
@@ -55,7 +56,8 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewportMode>('3d');
 
   // Active design state
-  const [projectName, setProjectName] = useState('Remielle_ArtPCB');
+  const [activeDemoId, setActiveDemoId] = useState<string>('endfield_vertical');
+  const [projectName, setProjectName] = useState('Endfield_ArtPCB');
   const [presetId, setPresetId] = useState<CraftPresetId>('black_gold_enig');
   const [widthMm, setWidthMm] = useState(100);
   const [heightMm, setHeightMm] = useState(56);
@@ -78,6 +80,7 @@ export default function App() {
   const [hasBack, setHasBack] = useState(true);
   const [auditScore, setAuditScore] = useState(100.0);
   const [summary, setSummary] = useState<GeometrySummary | null>(null);
+  const [frontComplexity, setFrontComplexity] = useState<ComplexityReport | null>(null);
 
   const [history, setHistory] = useState<HistorySnapshot[]>([]);
   const [activeSnapshotId, setActiveSnapshotId] = useState<string | null>(null);
@@ -96,12 +99,14 @@ export default function App() {
 
   const applyDemo = useCallback(
     (demo: DemoItem) => {
-      setPresetId(demo.id);
+      const targetPreset = (demo.preset_id || demo.id) as CraftPresetId;
+      setActiveDemoId(demo.id);
+      setPresetId(targetPreset);
       setWidthMm(demo.width_mm);
       setHeightMm(demo.height_mm);
       setThicknessMm(demo.thickness_mm);
-      setCornerRadiusMm(demo.id === 'halftone_retro' ? 3.0 : 2.0);
-      setMinFeatureMm(demo.id === 'cyber_translucent' ? 0.25 : 0.18);
+      setCornerRadiusMm(targetPreset === 'halftone_retro' ? 3.0 : 2.0);
+      setMinFeatureMm(targetPreset === 'cyber_translucent' ? 0.25 : 0.18);
       setShape(demo.shape);
       setAddHole(demo.summary.has_lanyard_hole);
       setFrontPath(demo.source_front);
@@ -112,6 +117,7 @@ export default function App() {
       setHasBack(demo.has_back);
       setAuditScore(demo.audit_score);
       setSummary(demo.summary);
+      setFrontComplexity(null);
       setProjectName(`ArtPCB_${demo.id}`);
       setDirty(false);
 
@@ -119,12 +125,12 @@ export default function App() {
         id: `demo_${demo.id}_${Date.now()}`,
         timestamp: nowTimeStr(),
         label: demo.title,
-        presetId: demo.id,
+        presetId: targetPreset,
         widthMm: demo.width_mm,
         heightMm: demo.height_mm,
         thicknessMm: demo.thickness_mm,
         shape: demo.shape,
-        minFeatureMm: demo.id === 'cyber_translucent' ? 0.25 : 0.18,
+        minFeatureMm: targetPreset === 'cyber_translucent' ? 0.25 : 0.18,
         addHole: demo.summary.has_lanyard_hole,
         holeDia: 3.2,
         frontPath: demo.source_front,
@@ -144,7 +150,10 @@ export default function App() {
       .then((data: StatusPayload) => {
         setStatus(data);
         setDemos(data.demos || {});
-        const first = data.demos?.black_gold_enig || Object.values(data.demos || {})[0];
+        const first =
+          data.demos?.endfield_vertical ||
+          data.demos?.black_gold_enig ||
+          Object.values(data.demos || {})[0];
         if (first) applyDemo(first);
       })
       .catch(async () => {
@@ -210,7 +219,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [toggleLeftPanel, toggleRightPanel]);
 
-  const handleSelectDemo = (id: CraftPresetId) => {
+  const handleSelectDemo = (id: string) => {
     const d = demos[id];
     if (d) {
       applyDemo(d);
@@ -267,19 +276,27 @@ export default function App() {
   };
 
   const runLivePreview = useCallback(
-    async (overrideFront?: string, overrideBack?: string | null, customLabel?: string) => {
+    async (
+      overrideFront?: string,
+      overrideBack?: string | null,
+      customLabel?: string,
+      overrideSize?: { w: number; h: number; preset?: CraftPresetId }
+    ) => {
       setIsRendering(true);
       try {
+        const effW = overrideSize ? overrideSize.w : widthMm;
+        const effH = overrideSize ? overrideSize.h : heightMm;
+        const effPreset = overrideSize?.preset ?? presetId;
         const resp = await fetch('/api/preview', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             project_name: projectName,
-            preset_id: presetId,
+            preset_id: effPreset,
             front_path: overrideFront ?? frontPath,
             back_path: overrideBack !== undefined ? overrideBack : backPath,
-            width_mm: widthMm,
-            height_mm: heightMm,
+            width_mm: effW,
+            height_mm: effH,
             thickness_mm: thicknessMm,
             corner_radius_mm: cornerRadiusMm,
             min_feature_mm: minFeatureMm,
@@ -303,6 +320,7 @@ export default function App() {
           setHasBack(nextHasBack);
           setWidthMm(nextW);
           setHeightMm(nextH);
+          if (data.complexity) setFrontComplexity(data.complexity as ComplexityReport);
           setDirty(false);
 
           const snapLabel = customLabel || `${frontLabel} (${nextW}×${nextH})`;
@@ -310,7 +328,7 @@ export default function App() {
             id: `snap_${Date.now()}`,
             timestamp: nowTimeStr(),
             label: snapLabel,
-            presetId,
+            presetId: effPreset,
             widthMm: nextW,
             heightMm: nextH,
             thicknessMm,
@@ -362,7 +380,23 @@ export default function App() {
     if (targetSide === 'front') {
       setFrontPath(data.path);
       setFrontLabel(cleanName);
-      await runLivePreview(data.path, backPath, cleanName);
+      if (data.complexity) setFrontComplexity(data.complexity as ComplexityReport);
+
+      // Auto-adapt portrait / landscape / square aspect ratio inside 100x100mm coupon box!
+      const [sugW, sugH]: [number, number] = data.suggested_board_mm || [widthMm, heightMm];
+      setWidthMm(sugW);
+      setHeightMm(sugH);
+      const orientText =
+        data.orientation === 'portrait'
+          ? '竖版'
+          : data.orientation === 'landscape'
+            ? '横版'
+            : '方形';
+      toast(`已识别${orientText}原图，自动适配为 ${sugW}×${sugH}mm`);
+      if (data.complexity?.recommend_ai_stylize && presetId === 'black_gold_enig') {
+        toast.warning('检测到繁碎彩图：建议改用「白油彩印」或先经「AI 三色版画重绘」');
+      }
+      await runLivePreview(data.path, backPath, cleanName, { w: sugW, h: sugH });
     } else {
       setBackPath(data.path);
       setBackFileLabel(file.name);
@@ -626,7 +660,7 @@ export default function App() {
           >
             <AssetHistoryRail
               demos={demos}
-              activePreset={presetId}
+              activeDemoId={activeDemoId}
               onSelectDemo={handleSelectDemo}
               frontThumb={layers.front_cutout}
               backThumb={layers.back_cutout}
@@ -781,10 +815,31 @@ export default function App() {
               onChangeBackLabel={setBackLabel}
               onToggleOrderId={() => setShowOrderId((v) => !v)}
               onAutoFixCoupon={handleAutoFixCoupon}
+              onSwapOrientation={() => {
+                const nw = heightMm;
+                const nh = widthMm;
+                setWidthMm(nw);
+                setHeightMm(nh);
+                runLivePreview(undefined, undefined, `${frontLabel} (${nw}×${nh})`, {
+                  w: nw,
+                  h: nh,
+                });
+              }}
               onApplyPreview={() => runLivePreview()}
+              onJumpToAiWorkflow={() => setViewMode('pipeline')}
+              onSwitchToColorSilk={() => {
+                setPresetId('white_color_silk');
+                setThicknessMm(1.6);
+                runLivePreview(undefined, undefined, `${frontLabel} · 白油彩印`, {
+                  w: widthMm,
+                  h: heightMm,
+                  preset: 'white_color_silk',
+                });
+              }}
               isRendering={isRendering}
               dirty={dirty}
               auditScore={auditScore}
+              complexity={frontComplexity}
             />
           </Panel>
         </Group>

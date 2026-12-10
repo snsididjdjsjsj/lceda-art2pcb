@@ -213,6 +213,8 @@ def create_app() -> FastAPI:
         width_mm: float = 100.0,
         height_mm: float = 56.0,
     ) -> dict[str, Any]:
+        from PIL import Image
+
         session_id = uuid.uuid4().hex[:10]
         sess_dir = WEB_SESSIONS_DIR / session_id
         sess_dir.mkdir(parents=True, exist_ok=True)
@@ -222,13 +224,32 @@ def create_app() -> FastAPI:
         dst = sess_dir / f"source{suffix}"
         dst.write_bytes(await file.read())
 
-        board = BoardConfig(width_mm=width_mm, height_mm=height_mm)
+        with Image.open(dst) as im:
+            img_w, img_h = im.size
+
+        ratio = img_w / max(1, img_h)
+        if img_h > img_w * 1.06:
+            orientation = "portrait"
+            sug_h = 100.0
+            sug_w = float(round(max(44.0, min(94.0, 100.0 * ratio))))
+        elif img_w > img_h * 1.06:
+            orientation = "landscape"
+            sug_w = 100.0
+            sug_h = float(round(max(44.0, min(94.0, 100.0 / max(ratio, 0.2)))))
+        else:
+            orientation = "square"
+            sug_w, sug_h = 76.0, 76.0
+
+        board = BoardConfig(width_mm=sug_w, height_mm=sug_h)
         art = prepare_artwork(dst, board, ppmm=14.0)
         comp = analyze_image_complexity(art.rgb, art.board_mask, preset_id)
         return {
             "session_id": session_id,
             "path": str(dst.relative_to(REPO_ROOT).as_posix()),
             "url": f"/sessions/{session_id}/{dst.name}",
+            "image_size": [img_w, img_h],
+            "orientation": orientation,
+            "suggested_board_mm": [sug_w, sug_h],
             "complexity": asdict(comp),
         }
 

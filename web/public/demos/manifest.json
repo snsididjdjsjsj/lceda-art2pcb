@@ -48,7 +48,8 @@
       "back_emissive": "/demos/black_gold_enig/back_emissive.png",
       "back_dfm_heatmap": "/demos/black_gold_enig/back_dfm_heatmap.png",
       "back_source": "/demos/black_gold_enig/back_source.png"
-    }
+    },
+    "preset_id": "black_gold_enig"
   },
   "white_color_silk": {
     "id": "white_color_silk",
@@ -89,7 +90,8 @@
       "front_emissive": "/demos/white_color_silk/front_emissive.png",
       "front_dfm_heatmap": "/demos/white_color_silk/front_dfm_heatmap.png",
       "front_source": "/demos/white_color_silk/front_source.png"
-    }
+    },
+    "preset_id": "white_color_silk"
   },
   "cyber_translucent": {
     "id": "cyber_translucent",
@@ -140,7 +142,8 @@
       "back_emissive": "/demos/cyber_translucent/back_emissive.png",
       "back_dfm_heatmap": "/demos/cyber_translucent/back_dfm_heatmap.png",
       "back_source": "/demos/cyber_translucent/back_source.png"
-    }
+    },
+    "preset_id": "cyber_translucent"
   },
   "halftone_retro": {
     "id": "halftone_retro",
@@ -181,6 +184,91 @@
       "front_emissive": "/demos/halftone_retro/front_emissive.png",
       "front_dfm_heatmap": "/demos/halftone_retro/front_dfm_heatmap.png",
       "front_source": "/demos/halftone_retro/front_source.png"
+    },
+    "preset_id": "halftone_retro"
+  },
+  "endfield_vertical": {
+    "id": "endfield_vertical",
+    "preset_id": "black_gold_enig",
+    "title": "工业机能干员 · 竖版沉金工牌",
+    "subtitle": "终末地/方舟工业风 · 56×100mm 竖版黑金",
+    "width_mm": 56.0,
+    "height_mm": 100.0,
+    "thickness_mm": 1.6,
+    "shape": "rounded_rect",
+    "has_back": false,
+    "source_front": "assets/demos/demo_endfield_vertical.jpg",
+    "source_back": null,
+    "audit_score": 100.0,
+    "summary": {
+      "width_mm": 56.0,
+      "height_mm": 100.0,
+      "width_mil": 2204.72,
+      "height_mil": 3937.01,
+      "outline_vertices": 43,
+      "has_lanyard_hole": false,
+      "front_copper_polys": 1,
+      "front_solder_open_polys": 44,
+      "front_silk_polys": 214,
+      "back_copper_polys": 1,
+      "back_solder_open_polys": 0,
+      "back_silk_polys": 0,
+      "total_vertices": 11149,
+      "mirrored_back_once": true
+    },
+    "layers": {
+      "front_cutout": "/demos/endfield_vertical/front_cutout.png",
+      "front_substrate": "/demos/endfield_vertical/front_substrate.png",
+      "front_gold": "/demos/endfield_vertical/front_gold.png",
+      "front_silk": "/demos/endfield_vertical/front_silk.png",
+      "front_metalness": "/demos/endfield_vertical/front_metalness.png",
+      "front_roughness": "/demos/endfield_vertical/front_roughness.png",
+      "front_bump": "/demos/endfield_vertical/front_bump.png",
+      "front_emissive": "/demos/endfield_vertical/front_emissive.png",
+      "front_dfm_heatmap": "/demos/endfield_vertical/front_dfm_heatmap.png",
+      "front_source": "/demos/endfield_vertical/front_source.png"
+    }
+  },
+  "endfield_horizontal": {
+    "id": "endfield_horizontal",
+    "preset_id": "black_gold_enig",
+    "title": "终末地工业风 · 横版警示沉金卡",
+    "subtitle": "警戒条纹 ENIG 沉金 · 极简矢量网格",
+    "width_mm": 100.0,
+    "height_mm": 56.0,
+    "thickness_mm": 1.6,
+    "shape": "rounded_rect",
+    "has_back": false,
+    "source_front": "assets/demos/demo_endfield_horizontal.jpg",
+    "source_back": null,
+    "audit_score": 100.0,
+    "summary": {
+      "width_mm": 100.0,
+      "height_mm": 56.0,
+      "width_mil": 3937.01,
+      "height_mil": 2204.72,
+      "outline_vertices": 43,
+      "has_lanyard_hole": false,
+      "front_copper_polys": 1,
+      "front_solder_open_polys": 15,
+      "front_silk_polys": 140,
+      "back_copper_polys": 1,
+      "back_solder_open_polys": 0,
+      "back_silk_polys": 0,
+      "total_vertices": 7121,
+      "mirrored_back_once": true
+    },
+    "layers": {
+      "front_cutout": "/demos/endfield_horizontal/front_cutout.png",
+      "front_substrate": "/demos/endfield_horizontal/front_substrate.png",
+      "front_gold": "/demos/endfield_horizontal/front_gold.png",
+      "front_silk": "/demos/endfield_horizontal/front_silk.png",
+      "front_metalness": "/demos/endfield_horizontal/front_metalness.png",
+      "front_roughness": "/demos/endfield_horizontal/front_roughness.png",
+      "front_bump": "/demos/endfield_horizontal/front_bump.png",
+      "front_emissive": "/demos/endfield_horizontal/front_emissive.png",
+      "front_dfm_heatmap": "/demos/endfield_horizontal/front_dfm_heatmap.png",
+      "front_source": "/demos/endfield_horizontal/front_source.png"
     }
   }
 }

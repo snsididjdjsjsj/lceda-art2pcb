@@ -565,12 +565,12 @@ export const PcbViewport3D: React.FC<PcbViewport3DProps> = ({
     >
       <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
-      {/* Single understated bottom control capsule */}
+      {/* Single understated bottom control capsule (strictly nowrap!) */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-        className="absolute bottom-5 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-[#2E2E36] bg-[#18181C]/90 px-2 py-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.55)] backdrop-blur-md"
+        className="absolute bottom-5 left-1/2 flex max-w-[94%] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-xl border border-[#2E2E36] bg-[#18181C]/92 px-2 py-1.5 whitespace-nowrap shadow-[0_12px_36px_rgba(0,0,0,0.55)] backdrop-blur-md"
       >
         {(
           [
@@ -589,11 +589,10 @@ export const PcbViewport3D: React.FC<PcbViewport3DProps> = ({
                 setExploded(false);
                 setCameraTarget((prev) => ({ preset: cam.id, seq: prev.seq + 1 }));
               }}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
-                active
+              className={`shrink-0 cursor-pointer rounded-lg px-3 py-1.5 text-[13px] whitespace-nowrap transition-colors ${active
                   ? 'bg-[#2C2C34] font-medium text-[#F2F2F5]'
                   : 'text-[#A1A1AA] hover:bg-[#23232A] hover:text-[#F2F2F5]'
-              }`}
+                }`}
             >
               {cam.label}
             </button>
@@ -612,11 +611,10 @@ export const PcbViewport3D: React.FC<PcbViewport3DProps> = ({
               seq: prev.seq + 1,
             }));
           }}
-          className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors ${
-            exploded
+          className={`flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors ${exploded
               ? 'bg-[#F2F2F5] text-[#141416]'
               : 'text-[#A1A1AA] hover:bg-[#23232A] hover:text-[#F2F2F5]'
-          }`}
+            }`}
         >
           <Layers className="h-3.5 w-3.5" />
           <span>{exploded ? '收合' : '分层爆破'}</span>
@@ -626,11 +624,10 @@ export const PcbViewport3D: React.FC<PcbViewport3DProps> = ({
           type="button"
           onClick={() => setTurntable((v) => !v)}
           title="缓慢展台自转 (R)"
-          className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
-            turntable
+          className={`flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] whitespace-nowrap transition-colors ${turntable
               ? 'bg-[#2C2C34] font-medium text-[#F2F2F5]'
               : 'text-[#8E8E98] hover:bg-[#23232A] hover:text-[#F2F2F5]'
-          }`}
+            }`}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${turntable ? 'animate-spin' : ''}`} />
           <span>展示</span>
@@ -649,11 +646,10 @@ export const PcbViewport3D: React.FC<PcbViewport3DProps> = ({
             key={rig.id}
             type="button"
             onClick={() => setLighting(rig.id)}
-            className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
-              lighting === rig.id
+            className={`shrink-0 cursor-pointer rounded-lg px-2.5 py-1.5 text-[13px] whitespace-nowrap transition-colors ${lighting === rig.id
                 ? 'bg-[#2C2C34] font-medium text-[#F2F2F5]'
                 : 'text-[#8E8E98] hover:text-[#D4D4DC]'
-            }`}
+              }`}
           >
             {rig.label}
           </button>

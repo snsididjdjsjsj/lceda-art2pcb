@@ -50,7 +50,8 @@ export interface GeometrySummary {
 }
 
 export interface DemoItem {
-  id: CraftPresetId;
+  id: string;
+  preset_id?: CraftPresetId;
   title: string;
   subtitle: string;
   width_mm: number;
@@ -140,6 +141,15 @@ export interface BuildResponse {
   zip_url: string | null;
   checklist_markdown: string;
   notes: string[];
+}
+
+export interface ComplexityReport {
+  input_kind: string;
+  complexity_score: number;
+  edge_density: number;
+  color_entropy: number;
+  recommend_ai_stylize: boolean;
+  recommended_action: string;
 }
 
 export interface HistorySnapshot {

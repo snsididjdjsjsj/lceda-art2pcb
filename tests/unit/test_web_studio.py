@@ -92,3 +92,15 @@ def test_web_studio_api_endpoints_and_live_preview(tmp_path: Path) -> None:
     assert "{" in body["prompt"]
     assert body["character_prompt"]
     assert body["undesired_content"]
+
+    # Verify /api/upload detects vertical portrait orientation & suggests vertical board_mm
+    portrait = Image.new("RGB", (600, 1000), (245, 245, 245))
+    portrait_path = tmp_path / "vertical.png"
+    portrait.save(portrait_path)
+    with portrait_path.open("rb") as fh:
+        r_up = client.post("/api/upload", files={"file": ("vertical.png", fh, "image/png")})
+    assert r_up.status_code == 200
+    up = r_up.json()
+    assert up["orientation"] == "portrait"
+    assert up["suggested_board_mm"][1] == 100.0
+    assert up["suggested_board_mm"][0] == 60.0
